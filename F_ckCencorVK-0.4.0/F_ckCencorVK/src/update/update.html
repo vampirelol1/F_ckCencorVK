@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Обновление FckCensor VK</title>
+<link rel="stylesheet" href="popup.css">
+<style>body { width: auto; max-width: 560px; margin: 0 auto } main { padding: 20px 16px }</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <img src="icons/48.png" alt="" width="36" height="36">
+    <div class="title"><h1>Обновление FckCensor VK</h1><p id="versions"></p></div>
+  </header>
+  <section class="card">
+    <h2>Что нового</h2>
+    <div id="notes" class="hint"></div>
+  </section>
+  <section class="card">
+    <h2>Установка</h2>
+    <p class="hint" id="explain">Один раз выберите папку, из которой вы загрузили расширение в chrome://extensions (там лежат manifest.json и background.js). Расширение заменит в ней файлы и перезапустится. Папка нужна только для записи обновления.</p>
+    <button id="pick" class="primary wide">Выбрать папку расширения</button>
+    <button id="grant" class="wide" hidden>Разрешить запись в выбранную папку</button>
+    <p class="hint" id="status"></p>
+  </section>
+</main>
+<script src="update.js"></script>
+</body>
+</html>

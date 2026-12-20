@@ -1,0 +1,167 @@
+// Service worker: downloads the optional override list and caches it.
+//
+// Why a cache matters: the original addon loads its list from GitHub on every start and has nothing to fall back on
+// when the host is blocked. Here the last good list stays in storage and keeps working, a refresh is conditional
+// (ETag / 304), and a failed refresh only records the error.
+
+import { compileList, compileYandexList, isYandexList, safeUrl } from '../core/list.js'
+import { rebuildNames, resolveNames } from './names.js'
+import { DEFAULT_SETTINGS, normalizeSettings } from '../core/settings.js'
+import { UPDATE_ALARM, applyStaged, checkForUpdate, reloadSoon } from './selfupdate.js'
+
+const ALARM = 'fckcensor-vk-refresh'
+const MAX_BYTES = 32 * 1024 * 1024
+
+async function getSettings() {
+    const { settings } = await chrome.storage.local.get('settings')
+    return normalizeSettings(settings)
+}
+
+async function getMeta() {
+    const { remote_meta } = await chrome.storage.local.get('remote_meta')
+    return remote_meta || {}
+}
+
+const clearList = () => chrome.storage.local.set({ remote_entries: [], remote_meta: {}, yandex_candidates: [], remote_names: [], yandex_meta: {} })
+
+const setMeta = patch => getMeta().then(meta => chrome.storage.local.set({ remote_meta: { ...meta, ...patch } }))
+
+// New tracks of the list need their names. Done in the background, but only when the access to the Yandex API was already granted:
+// asking for it needs a click in the popup.
+async function autoResolveNames() {
+    try {
+        const { yandex_api_base: custom } = await chrome.storage.local.get('yandex_api_base')
+        const origin = new URL(typeof custom === 'string' && safeUrl(custom) ? custom : 'https://api.music.yandex.net').origin + '/*'
+        if (await chrome.permissions.contains({ origins: [origin] })) await resolveNames()
+    } catch {
+        /* the popup shows the reason when the user asks */
+    }
+}
+
+export async function refreshList({ force = false } = {}) {
+    const settings = await getSettings()
+    const meta = await getMeta()
+
+    if (!settings.listUrl) {
+        if (meta.url) await clearList()
+        return { ok: true, skipped: true }
+    }
+    if (meta.url && meta.url !== settings.listUrl) {
+        // a different list: drop the old one right away, it must not leak into the new setup
+        await clearList()
+        meta.etag = ''
+    }
+
+    const headers = {}
+    if (!force && meta.url === settings.listUrl && meta.etag) headers['If-None-Match'] = meta.etag
+    try {
+        const response = await fetch(settings.listUrl, { headers, cache: 'no-store', credentials: 'omit', redirect: 'follow' })
+        if (response.status === 304) {
+            await setMeta({ checkedAt: Date.now(), error: '' })
+            return { ok: true, unchanged: true }
+        }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        if (Number(response.headers.get('content-length')) > MAX_BYTES) throw new Error('Список слишком большой')
+        const text = await response.text()
+        if (text.length > MAX_BYTES) throw new Error('Список слишком большой')
+
+        let json
+        try {
+            json = JSON.parse(text)
+        } catch {
+            throw new Error('Ответ не является JSON')
+        }
+        const common = { url: settings.listUrl, etag: response.headers.get('etag') || '', fetchedAt: Date.now(), checkedAt: Date.now(), error: '' }
+        if (isYandexList(json)) {
+            // list of the original addon: keyed by Yandex ids, so it is matched by name (see core/names.js)
+            const { candidates, stats } = compileYandexList(json)
+            await chrome.storage.local.set({ remote_entries: [], yandex_candidates: candidates, remote_meta: { ...common, kind: 'yandex', count: candidates.length, stats } })
+            const names = await rebuildNames()
+            if (!force) autoResolveNames()
+            return { ok: true, kind: 'yandex', count: candidates.length, stats, ...names }
+        }
+        const { entries, stats } = compileList(json, { extVersion: chrome.runtime.getManifest().version })
+        await chrome.storage.local.set({ remote_entries: [...entries], yandex_candidates: [], remote_names: [], remote_meta: { ...common, kind: 'native', count: entries.size, stats } })
+        return { ok: true, count: entries.size, stats }
+    } catch (error) {
+        // keep whatever list we already have
+        const message = String((error && error.message) || error)
+        await setMeta({ url: meta.url || settings.listUrl, checkedAt: Date.now(), error: message })
+        return { ok: false, error: message }
+    }
+}
+
+async function scheduleAlarm() {
+    const { refreshHours } = await getSettings()
+    await chrome.alarms.create(ALARM, { delayInMinutes: 1, periodInMinutes: Math.max(60, refreshHours * 60) })
+}
+
+// Chrome does not guarantee that alarms survive a browser restart, so make sure ours exists whenever the worker starts.
+chrome.alarms.get(ALARM).then(alarm => {
+    if (!alarm) scheduleAlarm()
+})
+
+// The extension looks for its own update on GitHub once an hour.
+const scheduleUpdateCheck = () => chrome.alarms.create(UPDATE_ALARM, { delayInMinutes: 2, periodInMinutes: 60 })
+chrome.alarms.get(UPDATE_ALARM).then(alarm => {
+    if (!alarm) scheduleUpdateCheck()
+})
+
+chrome.runtime.onInstalled.addListener(async details => {
+    scheduleUpdateCheck()
+    const { settings } = await chrome.storage.local.get('settings')
+    if (!settings) await chrome.storage.local.set({ settings: DEFAULT_SETTINGS })
+    await scheduleAlarm()
+    if (details.reason === 'install' || details.reason === 'update') refreshList({ force: details.reason === 'update' }).then(() => autoResolveNames())
+    // the name index of an older version lacks the names as written that added tracks need: rebuild it from what is stored
+    if (details.reason === 'update') rebuildNames().catch(() => {})
+})
+
+chrome.alarms.onAlarm.addListener(alarm => {
+    if (alarm.name === ALARM) refreshList()
+    if (alarm.name === UPDATE_ALARM) {
+        checkForUpdate({ auto: true }).then(result => {
+            if (result.installed) reloadSoon()
+        })
+    }
+})
+
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.settings) {
+        const before = normalizeSettings(changes.settings.oldValue)
+        const after = normalizeSettings(changes.settings.newValue)
+        if (before.refreshHours !== after.refreshHours) scheduleAlarm()
+    }
+})
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === 'fck:resolve-names') {
+        resolveNames().then(sendResponse)
+        return true
+    }
+    if (message?.type === 'fck:selfupdate-check') {
+        checkForUpdate({ auto: message.auto === true }).then(result => {
+            if (result.installed) reloadSoon()
+            sendResponse(result)
+        })
+        return true
+    }
+    if (message?.type === 'fck:selfupdate-apply') {
+        // from the popup: install now when the folder is already allowed, otherwise say what is missing
+        applyStaged({ ask: false }).then(result => {
+            if (result.ok) reloadSoon()
+            sendResponse(result)
+        })
+        return true
+    }
+    if (message?.type === 'fck:refresh') {
+        refreshList({ force: message.force === true }).then(sendResponse)
+        return true // async response
+    }
+})
+
+chrome.commands.onCommand.addListener(async command => {
+    if (command !== 'open-editor') return
+    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true })
+    if (tab?.id !== undefined) chrome.tabs.sendMessage(tab.id, { type: 'fck:open-editor' }).catch(() => {})
+})

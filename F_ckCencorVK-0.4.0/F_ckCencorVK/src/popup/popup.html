@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FckCensor VK</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<main>
+  <header class="top">
+    <img src="icons/48.png" alt="" width="36" height="36">
+    <div class="title">
+      <h1>FckCensor VK</h1>
+      <p>подмена треков на vk.ru</p>
+    </div>
+    <span id="state" class="pill" data-on="1"></span>
+  </header>
+
+  <section class="card">
+    <label class="switch">
+      <span><b>Расширение включено</b></span>
+      <input type="checkbox" id="enabled">
+    </label>
+    <button id="open" class="primary wide">Открыть редактор подмен</button>
+    <p class="hint center" id="openHint">Быстрый вызов на vk.ru: <span class="keys"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>F</kbd></span></p>
+  </section>
+
+  <section class="card">
+    <h2>Автозамена по списку</h2>
+    <p class="hint" id="listStatus"></p>
+    <p class="hint" id="namesStatus"></p>
+    <button id="update" class="primary wide">Обновить список и названия</button>
+    <div class="field" id="tokenBox" hidden>
+      <label for="yandexToken">OAuth-токен Яндекс Музыки <small>нужен, только если без него названия не загружаются; хранится у вас в браузере и уходит только на api.music.yandex.net</small></label>
+      <input type="password" id="yandexToken" autocomplete="off" spellcheck="false">
+      <button id="saveToken" class="wide">Сохранить токен</button>
+      <p class="hint" id="tokenStatus"></p>
+    </div>
+  </section>
+
+  <section class="card" id="selfCard">
+    <h2>Обновление расширения</h2>
+    <p class="hint" id="selfStatus"></p>
+    <div id="selfNotes" class="hint" hidden></div>
+    <button id="selfInstall" class="primary wide" hidden>Установить обновление</button>
+    <button id="selfCheck" class="wide">Проверить обновления</button>
+  </section>
+
+  <details class="card" id="diag">
+    <summary>Что-то не работает</summary>
+    <p class="hint">Откройте vk.ru, нажмите на проблемный трек, затем здесь — кнопку. Отчёт без токенов и личных данных.</p>
+    <label class="switch">
+      <span><b>Подробная диагностика</b><small>включите, обновите вкладку ВК и повторите проблему: отчёт станет подробнее</small></span>
+      <input type="checkbox" id="debug">
+    </label>
+    <button id="copyReport" class="wide">Скопировать отчёт</button>
+    <p class="hint" id="reportStatus"></p>
+    <textarea id="reportText" readonly rows="6" hidden></textarea>
+  </details>
+</main>
+<script src="popup.js"></script>
+</body>
+</html>

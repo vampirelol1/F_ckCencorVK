@@ -1,0 +1,143 @@
+// Content script (isolated world). Owns the data: settings, remote list cache, local overrides.
+// Pushes the merged table into the page-side script and keeps it up to date incrementally.
+
+import { SpoofStore } from '../core/store.js'
+import { EVT_TO_EXT, EVT_TO_PAGE, emit, listen } from '../core/protocol.js'
+import { normalizeSettings, pageConfig } from '../core/settings.js'
+import { isTrackKey } from '../core/ids.js'
+import { openLocalDb } from './db.js'
+import { createLocal } from './local.js'
+import { createEditor } from './editor.js'
+
+const store = new SpoofStore()
+const seen = new Map() // key -> { key, title, artist } newest last
+let settings = normalizeSettings(null)
+let nameEntries = [] // lists keyed by Yandex ids, resolved to names by the service worker
+let ready = false
+let local = null
+let editor = null
+
+const SEEN_LIMIT = 300
+
+function pushFull() {
+    emit(document, EVT_TO_PAGE, { t: 'init', cfg: pageConfig(settings), entries: store.exportForPage({ escapeText: settings.adapter.escapeText }), names: settings.nameMatch ? nameEntries : [] })
+}
+
+function pushKeys(keys) {
+    if (!ready) return
+    const set = []
+    const del = []
+    for (const key of keys) {
+        const patch = store.pagePatch(key, { escapeText: settings.adapter.escapeText })
+        if (patch) set.push([key, patch])
+        else del.push(key)
+    }
+    emit(document, EVT_TO_PAGE, { t: 'delta', set, del })
+}
+
+function applySettings(next) {
+    settings = normalizeSettings(next)
+    store.setLite(settings.lite)
+}
+
+async function boot() {
+    const stored = await chrome.storage.local.get(['settings', 'remote_entries', 'remote_names'])
+    applySettings(stored.settings)
+    store.setRemote(Array.isArray(stored.remote_entries) ? stored.remote_entries : [])
+    nameEntries = Array.isArray(stored.remote_names) ? stored.remote_names : []
+    try {
+        const db = await openLocalDb()
+        local = createLocal({ db, store, push: pushKeys })
+        await local.load()
+    } catch (error) {
+        // IndexedDB can be unavailable (private mode, blocked storage). Remote lists keep working.
+        console.warn('[FckCensor VK] local storage unavailable:', error)
+        local = createLocal({ db: { all: async () => [], put: async () => {}, remove: async () => {}, clear: async () => {} }, store, push: pushKeys })
+    }
+    editor = createEditor({ local, store, getSeen: () => [...seen.values()].reverse() })
+    ready = true
+    pushFull()
+}
+
+// ---- page -> extension ----
+// Diagnostic reports asked for by the popup. The page's answer is untrusted text that is only ever shown to the user.
+const reportWaiters = new Map()
+const REPORT_LIMIT = 200_000
+
+function requestReport() {
+    return new Promise(resolve => {
+        const id = String(Math.random()).slice(2)
+        const timer = setTimeout(() => {
+            reportWaiters.delete(id)
+            resolve(null)
+        }, 2000)
+        reportWaiters.set(id, data => {
+            clearTimeout(timer)
+            resolve(data)
+        })
+        emit(document, EVT_TO_PAGE, { t: 'report-request', id })
+    })
+}
+
+listen(document, EVT_TO_EXT, message => {
+    if (message.t === 'report') {
+        const waiter = reportWaiters.get(message.id)
+        if (waiter) {
+            reportWaiters.delete(message.id)
+            waiter(message.data)
+        }
+    } else if (message.t === 'hello') {
+        if (ready) pushFull() // otherwise boot() pushes as soon as it is ready
+    } else if (message.t === 'seen' && Array.isArray(message.items)) {
+        for (const item of message.items) {
+            if (!Array.isArray(item) || !isTrackKey(item[0])) continue
+            const [key, title, artist] = item
+            seen.delete(key)
+            seen.set(key, { key, title: String(title), artist: String(artist) })
+        }
+        while (seen.size > SEEN_LIMIT) seen.delete(seen.keys().next().value)
+        editor?.onSeen()
+    }
+})
+
+// ---- storage changes (settings / downloaded list) ----
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !ready) return
+    let full = false
+    if (changes.settings) {
+        applySettings(changes.settings.newValue)
+        full = true
+    }
+    if (changes.remote_entries) {
+        store.setRemote(Array.isArray(changes.remote_entries.newValue) ? changes.remote_entries.newValue : [])
+        full = true
+    }
+    if (changes.remote_names) {
+        nameEntries = Array.isArray(changes.remote_names.newValue) ? changes.remote_names.newValue : []
+        full = true
+    }
+    if (full) pushFull()
+})
+
+// ---- popup / background -> content ----
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === 'fck:open-editor') {
+        if (!ready) return sendResponse({ ok: false, error: 'not-ready' })
+        editor.open(typeof message.key === 'string' ? message.key : undefined)
+        return sendResponse({ ok: true })
+    }
+    if (message?.type === 'fck:report') {
+        requestReport().then(data => {
+            if (data === null || typeof data !== 'object') return sendResponse({ ok: false, error: 'page-silent' })
+            let text = JSON.stringify(data)
+            if (text.length > REPORT_LIMIT) text = JSON.stringify({ truncated: true })
+            sendResponse({ ok: true, data: JSON.parse(text), ready, local: store.localSize, remote: store.remoteSize, names: nameEntries.length, seen: seen.size })
+        })
+        return true
+    }
+    if (message?.type === 'fck:status') {
+        return sendResponse({ ok: true, ready, local: store.localSize, remote: store.remoteSize, names: nameEntries.length, seen: seen.size })
+    }
+})
+
+boot().catch(error => console.error('[FckCensor VK] failed to start', error))
