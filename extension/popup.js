@@ -93,6 +93,13 @@
       return false;
     }
   }
+  function isListReady({ settings: settings2, remoteMeta, yandexMeta } = {}) {
+    const s = normalizeSettings(settings2);
+    if (!s.listUrl) return true;
+    if (!remoteMeta || !remoteMeta.checkedAt) return false;
+    if (remoteMeta.kind === "yandex") return Number(yandexMeta?.matchable) > 0;
+    return Number(remoteMeta.count) > 0;
+  }
 
   // src/core/report.js
   var line = (k, v) => `${k}: ${v}`;
@@ -237,8 +244,14 @@
     if (s < 86400) return `${Math.round(s / 3600)} \u0447 \u043D\u0430\u0437\u0430\u0434`;
     return `${Math.round(s / 86400)} \u0434\u043D \u043D\u0430\u0437\u0430\u0434`;
   }
+  function updateBrandIcon(remoteMeta, yandexMeta) {
+    const icon = $("brandIcon");
+    if (!icon) return;
+    icon.src = isListReady({ settings, remoteMeta, yandexMeta }) ? "icons/ready-48.png" : "icons/48.png";
+  }
   async function showListStatus() {
-    const { remote_meta: meta } = await chrome.storage.local.get("remote_meta");
+    const { remote_meta: meta, yandex_meta: yMeta } = await chrome.storage.local.get(["remote_meta", "yandex_meta"]);
+    updateBrandIcon(meta, yMeta);
     const el = $("listStatus");
     if (!settings.listUrl) {
       $("namesStatus").textContent = "";
@@ -254,6 +267,7 @@
   }
   async function showNames() {
     const { remote_meta: list, yandex_meta: meta = {} } = await chrome.storage.local.get(["remote_meta", "yandex_meta"]);
+    updateBrandIcon(list, meta);
     const el = $("namesStatus");
     if (list?.kind !== "yandex" || !settings.listUrl) return say(el, "");
     const known = meta.matchable ?? 0;

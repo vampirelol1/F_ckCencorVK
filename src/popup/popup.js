@@ -1,4 +1,4 @@
-import { cleanToken, normalizeSettings } from '../core/settings.js'
+import { cleanToken, isListReady, normalizeSettings } from '../core/settings.js'
 import { safeUrl } from '../core/list.js'
 import { formatReport } from '../core/report.js'
 
@@ -24,8 +24,15 @@ function ago(ms) {
     return `${Math.round(s / 86400)} дн назад`
 }
 
+function updateBrandIcon(remoteMeta, yandexMeta) {
+    const icon = $('brandIcon')
+    if (!icon) return
+    icon.src = isListReady({ settings, remoteMeta, yandexMeta }) ? 'icons/ready-48.png' : 'icons/48.png'
+}
+
 async function showListStatus() {
-    const { remote_meta: meta } = await chrome.storage.local.get('remote_meta')
+    const { remote_meta: meta, yandex_meta: yMeta } = await chrome.storage.local.get(['remote_meta', 'yandex_meta'])
+    updateBrandIcon(meta, yMeta)
     const el = $('listStatus')
     if (!settings.listUrl) {
         $('namesStatus').textContent = ''
@@ -42,6 +49,7 @@ async function showListStatus() {
 
 async function showNames() {
     const { remote_meta: list, yandex_meta: meta = {} } = await chrome.storage.local.get(['remote_meta', 'yandex_meta'])
+    updateBrandIcon(list, meta)
     const el = $('namesStatus')
     if (list?.kind !== 'yandex' || !settings.listUrl) return say(el, '')
     const known = meta.matchable ?? 0

@@ -87,3 +87,12 @@ export const effectiveIndex = settings => ({ ...DEFAULT_INDEX, ...settings.adapt
 export function pageConfig(settings) {
     return { enabled: settings.enabled, debug: true, verbose: settings.verbose, insert: settings.insertTracks, mark: settings.markReplaced, ix: effectiveIndex(settings), jsonPattern: settings.adapter.jsonPattern }
 }
+
+/** True when track list and names are ready (or the remote list is disabled by the user). */
+export function isListReady({ settings, remoteMeta, yandexMeta } = {}) {
+    const s = normalizeSettings(settings)
+    if (!s.listUrl) return true
+    if (!remoteMeta || !remoteMeta.checkedAt) return false
+    if (remoteMeta.kind === 'yandex') return Number(yandexMeta?.matchable) > 0
+    return Number(remoteMeta.count) > 0
+}

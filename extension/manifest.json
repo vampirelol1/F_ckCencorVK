@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FckCensor VK",
-  "version": "0.5.0",
+  "version": "0.5.0.1",
   "description": "Подмена названий, обложек и аудио треков в ВК Музыке: свои правки и необязательный список автозамен. Идея — аддон FckCensor для Яндекс Музыки.",
   "minimum_chrome_version": "111",
   "icons": {
@@ -34,7 +34,13 @@
   },
   "action": {
     "default_title": "FckCensor VK",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
   },
   "commands": {
     "open-editor": {

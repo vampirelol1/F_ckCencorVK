@@ -6,12 +6,24 @@
 
 import { compileList, compileYandexList, isYandexList, safeUrl } from '../core/list.js'
 import { rebuildNames, resolveNames } from './names.js'
-import { DEFAULT_SETTINGS, normalizeSettings } from '../core/settings.js'
+import { DEFAULT_SETTINGS, isListReady, normalizeSettings } from '../core/settings.js'
 import { loadLyrics, searchLyrics } from './lyrics.js'
 import { UPDATE_ALARM, applyStaged, checkForUpdate, reloadSoon, repoFileUrl } from './selfupdate.js'
 
 const ALARM = 'fckcensor-vk-refresh'
 const MAX_BYTES = 32 * 1024 * 1024
+const SLASH_ICON = { 16: 'icons/16.png', 32: 'icons/32.png', 48: 'icons/48.png', 128: 'icons/128.png' }
+const READY_ICON = { 16: 'icons/ready-16.png', 32: 'icons/ready-32.png', 48: 'icons/ready-48.png', 128: 'icons/ready-128.png' }
+
+async function syncActionIcon() {
+    try {
+        const { settings, remote_meta, yandex_meta } = await chrome.storage.local.get(['settings', 'remote_meta', 'yandex_meta'])
+        const ready = isListReady({ settings, remoteMeta: remote_meta, yandexMeta: yandex_meta })
+        await chrome.action.setIcon({ path: ready ? READY_ICON : SLASH_ICON })
+    } catch {
+        /* ignore in environments without action API */
+    }
+}
 
 async function getSettings() {
     const { settings } = await chrome.storage.local.get('settings')
@@ -155,11 +167,18 @@ chrome.alarms.get(UPDATE_ALARM).then(alarm => {
     if (!alarm) scheduleUpdateCheck()
 })
 
+syncActionIcon()
+
+chrome.runtime.onStartup.addListener(() => {
+    syncActionIcon()
+})
+
 chrome.runtime.onInstalled.addListener(async details => {
     scheduleUpdateCheck()
     const { settings } = await chrome.storage.local.get('settings')
     if (!settings) await chrome.storage.local.set({ settings: DEFAULT_SETTINGS })
     await scheduleAlarm()
+    await syncActionIcon()
     if (details.reason === 'install' || details.reason === 'update') refreshList({ force: details.reason === 'update' }).then(() => autoResolveNames())
     // the name index of an older version lacks the names as written that added tracks need: rebuild it from what is stored
     if (details.reason === 'update') rebuildNames().catch(() => {})
@@ -175,11 +194,13 @@ chrome.alarms.onAlarm.addListener(alarm => {
 })
 
 chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.settings) {
+    if (area !== 'local') return
+    if (changes.settings) {
         const before = normalizeSettings(changes.settings.oldValue)
         const after = normalizeSettings(changes.settings.newValue)
         if (before.refreshHours !== after.refreshHours) scheduleAlarm()
     }
+    if (changes.settings || changes.remote_meta || changes.yandex_meta) syncActionIcon()
 })
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
