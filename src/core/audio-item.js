@@ -77,8 +77,8 @@ export function patchItem(a, p, ix = DEFAULT_INDEX) {
     }
     if (p.durationSec !== undefined) set(ix.duration, typeof a[ix.duration] === 'string' ? String(p.durationSec) : p.durationSec)
     if (p.subtitle !== undefined && typeof a[ix.subtitle] === 'string') set(ix.subtitle, p.subtitle)
-    if (p.covers !== undefined && typeof a[ix.covers] === 'string') set(ix.covers, p.covers.join(','))
-    else if (p.coverIfMissing && typeof a[ix.covers] === 'string' && !/^(?:https?:)?\/\//i.test(a[ix.covers])) set(ix.covers, p.coverIfMissing)
+    if (p.covers !== undefined && typeof a[ix.covers] === 'string') set(ix.covers, p.covers.length === 1 ? `${p.covers[0]},${p.covers[0]}` : p.covers.join(','))
+    else if (p.coverIfMissing && typeof a[ix.covers] === 'string' && !/^(?:https?:)?\/\//i.test(a[ix.covers])) set(ix.covers, `${p.coverIfMissing},${p.coverIfMissing}`)
     return n
 }
 
@@ -114,11 +114,27 @@ export function looksRestricted(o) {
 const isPlaylistUrl = v => typeof v === 'string' && /\.m3u8(?:[?#]|$)/i.test(v)
 const isPlaylistStream = x => x !== null && typeof x === 'object' && Object.values(x).some(v => isPlaylistUrl(v) || (typeof v === 'string' && /^(?:hls|m3u8)$/i.test(v)))
 
+function coverId(url) {
+    let h = 0x811c9dc5
+    const s = String(url || '')
+    for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i)
+        h = Math.imul(h, 0x01000193)
+    }
+    return `-1999999999_${900_000_000 + ((h >>> 0) % 99_999_999)}`
+}
+
 export const COVER_SIZES = [34, 68, 135, 270, 300, 600, 1200]
-export const coverObject = url => ({ width: 600, height: 600, ...Object.fromEntries(COVER_SIZES.map(s => [`photo_${s}`, url])) })
+export const coverObject = url => ({ width: 600, height: 600, id: coverId(url), ...Object.fromEntries(COVER_SIZES.map(s => [`photo_${s}`, url])) })
 const hasCoverUrl = o => {
     const has = t => t !== null && typeof t === 'object' && Object.keys(t).some(k => /^photo_/.test(k) && typeof t[k] === 'string' && /^(?:https?:)?\/\//i.test(t[k]))
     return has(o.thumb) || has(o.album?.thumb)
+}
+
+/** Give a track object a cover (both places VK reads it from). */
+export function setObjectCover(o, url) {
+    o.thumb = coverObject(url)
+    if (o.album !== null && typeof o.album === 'object') o.album.thumb = coverObject(url)
 }
 
 export function patchObject(o, p) {
@@ -129,8 +145,7 @@ export function patchObject(o, p) {
         n++
     }
     const setCover = url => {
-        o.thumb = coverObject(url)
-        if (o.album !== null && typeof o.album === 'object') o.album.thumb = coverObject(url)
+        setObjectCover(o, url)
         n++
     }
     const set = (k, v) => {

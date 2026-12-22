@@ -13,6 +13,7 @@ const store = new SpoofStore()
 const seen = new Map() // key -> { key, title, artist } newest last
 let settings = normalizeSettings(null)
 let nameEntries = [] // lists keyed by Yandex ids, resolved to names by the service worker
+let lyricUrls = null // the addresses of lyrics files the list names (the page may only ask for these)
 let ready = false
 let local = null
 let editor = null
@@ -86,6 +87,25 @@ listen(document, EVT_TO_EXT, message => {
             reportWaiters.delete(message.id)
             waiter(message.data)
         }
+    } else if (message.t === 'lyrics') {
+        // the page names an address (only one that the list itself contains is passed on) or track metadata for LRCLIB fallback
+        lyricUrls ??= new Set(nameEntries.filter(e => e && typeof e.ly === 'string').map(e => e.ly))
+        const reply = res => {
+            const lines = res && Array.isArray(res.lines) ? res.lines : null
+            const timestamps = res && Array.isArray(res.timestamps) ? res.timestamps : []
+            const source = res && typeof res.source === 'string' ? res.source : ''
+            const trace = res && typeof res.trace === 'string' ? res.trace : ''
+            emit(document, EVT_TO_PAGE, { t: 'lyrics', id: message.id, lines, timestamps, source, trace })
+        }
+        const url = typeof message.url === 'string' && lyricUrls.has(message.url) ? message.url : ''
+        const title = typeof message.title === 'string' ? message.title.slice(0, 200) : ''
+        const artist = typeof message.artist === 'string' ? message.artist.slice(0, 200) : ''
+        const duration = Number(message.duration) || 0
+        if (!url && (!title || !artist)) return reply({ lines: null, source: '', trace: 'no-meta' })
+        chrome.runtime.sendMessage({ type: 'fck:lyrics', url, title, artist, duration }).then(
+            answer => reply(answer),
+            () => reply({ lines: null, source: '', trace: 'worker-err' }),
+        )
     } else if (message.t === 'hello') {
         if (ready) pushFull() // otherwise boot() pushes as soon as it is ready
     } else if (message.t === 'seen' && Array.isArray(message.items)) {
@@ -114,6 +134,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     }
     if (changes.remote_names) {
         nameEntries = Array.isArray(changes.remote_names.newValue) ? changes.remote_names.newValue : []
+        lyricUrls = null
         full = true
     }
     if (full) pushFull()

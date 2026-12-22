@@ -6,21 +6,22 @@ import { safeUrl } from './list.js'
 export const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
     lite: false, // lite mode: only audio replacement, no text/cover overrides
-    debug: false, // verbose console diagnostics in the VK tab
+    verbose: false, // messages in the console of the VK tab (no switch in the popup; the report is always as detailed as it can be)
     listUrl: 'https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json', // community list of FckCensor (see src/core/list.js for the formats); empty = own replacements only
     refreshHours: 6,
     nameMatch: true, // recognise tracks of FckCensor-style lists by artist + title
+    markReplaced: true, // a sign after the title of replaced tracks
     insertTracks: true, // add the list's tracks that VK does not show to an artist's track list
     yandexToken: '', // optional OAuth token for api.music.yandex.net, only needed when anonymous requests are refused
     adapter: Object.freeze({
         escapeText: true, // legacy VK renders titles with innerHTML, so overrides are HTML-escaped
-        jsonPattern: 'audio|music|al_|catalog|playlist|mix|batch\\.call', // only responses whose URL matches are parsed as JSON (batch.call carries the track lists of albums and VK Mix)
+        jsonPattern: 'audio|music|al_|catalog|playlist|mix|batch\\.call|lyric', // only responses whose URL matches are parsed as JSON (batch.call carries the track lists of albums and VK Mix)
         index: {}, // overrides for positions in VK's audio item array, e.g. {"title": 3}
     }),
 })
 
 // Older versions stored their default pattern with the other settings; move those users to the current default.
-const OLD_DEFAULT_PATTERNS = new Set(['audio|music|al_', 'audio|music|al_|catalog|playlist|mix'])
+const OLD_DEFAULT_PATTERNS = new Set(['audio|music|al_', 'audio|music|al_|catalog|playlist|mix', 'audio|music|al_|catalog|playlist|mix|batch\\.call'])
 
 const INDEX_KEYS = Object.keys(DEFAULT_INDEX)
 
@@ -55,9 +56,10 @@ export function normalizeSettings(raw) {
     return {
         enabled: r.enabled !== false,
         lite: r.lite === true,
-        debug: r.debug === true,
+        verbose: r.verbose === true,
         listUrl: typeof r.listUrl === 'string' ? (r.listUrl ? safeUrl(r.listUrl) || '' : '') : DEFAULT_SETTINGS.listUrl,
         nameMatch: r.nameMatch !== false,
+        markReplaced: r.markReplaced !== false,
         insertTracks: r.insertTracks !== false,
         yandexToken: cleanToken(r.yandexToken),
         refreshHours: Number.isFinite(hours) ? Math.min(168, Math.max(1, Math.round(hours))) : DEFAULT_SETTINGS.refreshHours,
@@ -83,5 +85,5 @@ export const effectiveIndex = settings => ({ ...DEFAULT_INDEX, ...settings.adapt
 
 /** The slice of settings the page-side hooks need. */
 export function pageConfig(settings) {
-    return { enabled: settings.enabled, debug: settings.debug, insert: settings.insertTracks, ix: effectiveIndex(settings), jsonPattern: settings.adapter.jsonPattern }
+    return { enabled: settings.enabled, debug: true, verbose: settings.verbose, insert: settings.insertTracks, mark: settings.markReplaced, ix: effectiveIndex(settings), jsonPattern: settings.adapter.jsonPattern }
 }

@@ -107,7 +107,7 @@ export async function resolveNames() {
         const { yandex_candidates, yandex_names, settings } = await chrome.storage.local.get(['yandex_candidates', 'yandex_names', 'settings'])
         const candidates = Array.isArray(yandex_candidates) ? yandex_candidates : []
         const names = yandex_names && typeof yandex_names === 'object' ? { ...yandex_names } : {}
-        const todo = candidates.map(c => c.id).filter(id => id.length <= 12 && (!names[id] || (names[id].m ? Date.now() - names[id].m > RETRY_MISSING_MS : names[id].c === undefined || names[id].al === undefined)))
+        const todo = candidates.map(c => c.id).filter(id => id.length <= 12 && (!names[id] || (names[id].m ? Date.now() - names[id].m > RETRY_MISSING_MS : names[id].c === undefined || names[id].al === undefined || names[id].y === undefined || names[id].aa === undefined)))
         const { yandexToken } = normalizeSettings(settings)
         const base = await apiBase()
         const { yandex_profile } = await chrome.storage.local.get('yandex_profile')
@@ -159,6 +159,13 @@ export async function resolveNames() {
                 if (Number.isFinite(t.durationMs) && t.durationMs > 0) names[id].d = Math.round(t.durationMs / 1000)
                 const cover = typeof t.coverUri === 'string' ? t.coverUri : Array.isArray(t.albums) && typeof t.albums[0]?.coverUri === 'string' ? t.albums[0].coverUri : ''
                 names[id].al = (Array.isArray(t.albums) && typeof t.albums[0]?.title === 'string' ? t.albums[0].title : '').slice(0, 300)
+                // when it came out: the releases added to VK's lists are placed by it (0 = Yandex does not say)
+                const album = Array.isArray(t.albums) && t.albums[0] && typeof t.albums[0] === 'object' ? t.albums[0] : {}
+                const albumArtists = Array.isArray(album.artists) ? album.artists.map(a => (a && typeof a.name === 'string' ? a.name.slice(0, 200) : '')).filter(Boolean).slice(0, 16) : []
+                names[id].aa = albumArtists
+                names[id].y = Number.isInteger(album.year) && album.year > 1900 && album.year < 2200 ? album.year : 0
+                if (typeof album.releaseDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(album.releaseDate)) names[id].rd = album.releaseDate.slice(0, 10)
+                if (album.type === 'single' || album.type === 'compilation') names[id].at = album.type
                 names[id].c = cover.slice(0, 400) // '' = Yandex has no cover; the field also tells that this id was already asked for it
             }
             for (const id of ids) if (!answered.has(id)) names[id] = { m: Date.now() } // not known to Yandex: remember that, do not ask again right away

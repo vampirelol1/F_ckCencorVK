@@ -23,13 +23,15 @@
     enabled: true,
     lite: false,
     // lite mode: only audio replacement, no text/cover overrides
-    debug: false,
-    // verbose console diagnostics in the VK tab
+    verbose: false,
+    // messages in the console of the VK tab (no switch in the popup; the report is always as detailed as it can be)
     listUrl: "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json",
     // community list of FckCensor (see src/core/list.js for the formats); empty = own replacements only
     refreshHours: 6,
     nameMatch: true,
     // recognise tracks of FckCensor-style lists by artist + title
+    markReplaced: true,
+    // a sign after the title of replaced tracks
     insertTracks: true,
     // add the list's tracks that VK does not show to an artist's track list
     yandexToken: "",
@@ -37,13 +39,13 @@
     adapter: Object.freeze({
       escapeText: true,
       // legacy VK renders titles with innerHTML, so overrides are HTML-escaped
-      jsonPattern: "audio|music|al_|catalog|playlist|mix|batch\\.call",
+      jsonPattern: "audio|music|al_|catalog|playlist|mix|batch\\.call|lyric",
       // only responses whose URL matches are parsed as JSON (batch.call carries the track lists of albums and VK Mix)
       index: {}
       // overrides for positions in VK's audio item array, e.g. {"title": 3}
     })
   });
-  var OLD_DEFAULT_PATTERNS = /* @__PURE__ */ new Set(["audio|music|al_", "audio|music|al_|catalog|playlist|mix"]);
+  var OLD_DEFAULT_PATTERNS = /* @__PURE__ */ new Set(["audio|music|al_", "audio|music|al_|catalog|playlist|mix", "audio|music|al_|catalog|playlist|mix|batch\\.call"]);
   var INDEX_KEYS = Object.keys(DEFAULT_INDEX);
   function cleanToken(raw) {
     if (typeof raw !== "string") return "";
@@ -68,9 +70,10 @@
     return {
       enabled: r.enabled !== false,
       lite: r.lite === true,
-      debug: r.debug === true,
+      verbose: r.verbose === true,
       listUrl: typeof r.listUrl === "string" ? r.listUrl ? safeUrl(r.listUrl) || "" : "" : DEFAULT_SETTINGS.listUrl,
       nameMatch: r.nameMatch !== false,
+      markReplaced: r.markReplaced !== false,
       insertTracks: r.insertTracks !== false,
       yandexToken: cleanToken(r.yandexToken),
       refreshHours: Number.isFinite(hours) ? Math.min(168, Math.max(1, Math.round(hours))) : DEFAULT_SETTINGS.refreshHours,
@@ -93,19 +96,22 @@
 
   // src/core/report.js
   var line = (k, v) => `${k}: ${v}`;
+  function scrub(text) {
+    return String(text).replace(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/g, "#.#.#.#").replace(/\b(srcIp|clientIp|ip|access_token|token|sig)=[^&\s"'\\]+/gi, "$1=*").replace(/\bruim\d+/g, "ruim#").replace(/(\\?"(?:id|user_id|viewer_id|vk_id)\\?"\s*:\s*)\d{5,}/g, "$1#").replace(/^отличается: (?:owner_id|user_id): .*$/gm, (row) => row.replace(/(?<![-\d])\d{5,}/g, "#")).replace(/(?<![-\d])\d{5,}(?=_\d)/g, "user");
+  }
   function formatReport({ version, settings: settings2, page, content, yandex, list }) {
     const out = [];
     out.push(`FckCensor VK ${version} \u2014 \u043E\u0442\u0447\u0451\u0442 \u0434\u0438\u0430\u0433\u043D\u043E\u0441\u0442\u0438\u043A\u0438`);
     out.push("");
     out.push("# \u0420\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0435");
-    out.push(line("\u0432\u043A\u043B\u044E\u0447\u0435\u043D\u043E", settings2.enabled), line("\u0443\u043F\u0440\u043E\u0449\u0451\u043D\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C", settings2.lite), line("\u0434\u0438\u0430\u0433\u043D\u043E\u0441\u0442\u0438\u043A\u0430 (\u0447\u0442\u0435\u043D\u0438\u0435 \u043F\u043E\u0441\u0442\u043E\u0440\u043E\u043D\u043D\u0438\u0445 \u043E\u0442\u0432\u0435\u0442\u043E\u0432)", settings2.debug), line("\u043F\u043E\u0434\u043C\u0435\u043D\u0430 \u043F\u043E \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044E", settings2.nameMatch));
+    out.push(line("\u0432\u043A\u043B\u044E\u0447\u0435\u043D\u043E", settings2.enabled), line("\u0443\u043F\u0440\u043E\u0449\u0451\u043D\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C", settings2.lite), line("\u043F\u043E\u0434\u043C\u0435\u043D\u0430 \u043F\u043E \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044E", settings2.nameMatch));
     out.push(line("\u0448\u0430\u0431\u043B\u043E\u043D URL", settings2.jsonPattern), line("\u043F\u043E\u0437\u0438\u0446\u0438\u0438 \u043F\u043E\u043B\u0435\u0439", JSON.stringify(settings2.index)));
     if (list) out.push(line("\u0441\u043F\u0438\u0441\u043E\u043A", `${list.kind || "?"}, \u0437\u0430\u043F\u0438\u0441\u0435\u0439 ${list.count ?? 0}${list.error ? `, \u043E\u0448\u0438\u0431\u043A\u0430: ${list.error}` : ""}`));
     if (yandex) out.push(line("\u0438\u043C\u0435\u043D\u0430 \u043E\u0442 \u042F\u043D\u0434\u0435\u043A\u0441\u0430", `\u0442\u0440\u0435\u043A\u043E\u0432 ${yandex.total ?? 0}, \u0441 \u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B\u043C \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435\u043C ${yandex.matchable ?? 0}${yandex.error ? `, \u043E\u0448\u0438\u0431\u043A\u0430: ${yandex.error}` : ""}`));
     out.push("");
     if (!page) {
       out.push("# \u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430", "\u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430 \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430 (\u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 vk.ru, \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0432\u043A\u043B\u0430\u0434\u043A\u0443 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435).");
-      return out.join("\n");
+      return scrub(out.join("\n"));
     }
     out.push("# \u0421\u0442\u0440\u0430\u043D\u0438\u0446\u0430", line("\u0430\u0434\u0440\u0435\u0441", page.page), line("\u0441\u043A\u0440\u0438\u043F\u0442 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044F \u043F\u0440\u0438\u043D\u044F\u043B \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438", page.state ? "\u0434\u0430" : "\u043D\u0435\u0442"));
     if (page.state) out.push(line("\u0432 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435", `\u043F\u043E\u0434\u043C\u0435\u043D ${page.state.patches}, \u0438\u043C\u0451\u043D ${page.state.names}`));
@@ -149,6 +155,13 @@
       }
     }
     if ((page.rows || []).length) out.push("", "# \u041A\u0430\u043A \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430 \u0440\u0438\u0441\u0443\u0435\u0442 \u0441\u0442\u0440\u043E\u043A\u0438 (\u044D\u043B\u0435\u043C\u0435\u043D\u0442.\u043A\u043B\u0430\u0441\u0441\u044B, \u043F\u0440\u0438 \u043D\u0435\u043E\u0431\u044B\u0447\u043D\u044B\u0445 \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u044F\u0445 opacity / filter; \u043E\u0442 \u0442\u0435\u043A\u0441\u0442\u0430 \u043D\u0430\u0440\u0443\u0436\u0443)", ...page.rows);
+    if (Object.keys(page.answers || {}).length) {
+      out.push("", "# \u041E\u0442\u043A\u0440\u044B\u0442\u0438\u0435 \u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043D\u044B\u0445 \u0440\u0435\u043B\u0438\u0437\u043E\u0432 \u0438 \u0442\u0440\u0435\u043A\u043E\u0432 (\u0437\u0430\u043F\u0440\u043E\u0441 -> \u0447\u0442\u043E \u0441\u0434\u0435\u043B\u0430\u043D\u043E)");
+      for (const [k, count] of Object.entries(page.answers)) out.push(`  \xD7${count}  ${k}`);
+    }
+    out.push("", "# \u0422\u0435\u043A\u0441\u0442\u044B \u043F\u0435\u0441\u0435\u043D (\u0437\u0430\u043F\u0440\u043E\u0441\u044B audio.getLyrics: \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u044B \u0431\u0435\u0437 \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0439; \u043E\u043F\u043E\u0437\u043D\u0430\u043D \u043B\u0438 \u0442\u0440\u0435\u043A, \u0435\u0441\u0442\u044C \u043B\u0438 \u0442\u0435\u043A\u0441\u0442 \u0432 \u0441\u043F\u0438\u0441\u043A\u0435, \u0447\u0442\u043E \u0441\u0434\u0435\u043B\u0430\u043D\u043E)");
+    if (!(page.lyrics || []).length) out.push("\u0437\u0430\u043F\u0440\u043E\u0441\u043E\u0432 \u0442\u0435\u043A\u0441\u0442\u0430 \u043D\u0435 \u0431\u044B\u043B\u043E (\u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0442\u0435\u043A\u0441\u0442 \u043F\u0435\u0441\u043D\u0438 \u041F\u041E\u0421\u041B\u0415 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u0432\u043A\u043B\u0430\u0434\u043A\u0438)");
+    for (const l of page.lyrics || []) out.push(`  \xD7${l.n}  \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u044B: ${l.params || "\u2014"}; \u0442\u0440\u0435\u043A \u043E\u043F\u043E\u0437\u043D\u0430\u043D: ${l.known ? "\u0434\u0430" : "\u043D\u0435\u0442"}; \u0442\u0435\u043A\u0441\u0442 \u0432 \u0441\u043F\u0438\u0441\u043A\u0435: ${l.listed ? "\u0435\u0441\u0442\u044C" : "\u043D\u0435\u0442"}; \u0441\u0442\u0440\u043E\u043A\u0438 \u043F\u043E\u043B\u0443\u0447\u0435\u043D\u044B: ${l.loaded ? "\u0434\u0430" : "\u043D\u0435\u0442"}; \u0438\u0442\u043E\u0433: ${l.action}${l.trace ? ` (${l.trace})` : ""}`);
     out.push("", `# \u0412\u0441\u0442\u0430\u0432\u043B\u0435\u043D\u043D\u044B\u0435 \u0442\u0440\u0435\u043A\u0438: \u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u043E\u0442\u0432\u0435\u0442\u044B \u0412\u041A ${page.inserted ?? 0}; \u0437\u0430\u043F\u0440\u043E\u0441\u044B \u0412\u041A, \u0433\u0434\u0435 \u043E\u043D\u0438 \u0443\u043F\u043E\u043C\u0438\u043D\u0430\u044E\u0442\u0441\u044F: ${JSON.stringify(page.fakeRequests || {})}`);
     for (const [path, note] of Object.entries(page.insertNotes || {})) out.push(`  \u0432\u0441\u0442\u0430\u0432\u043A\u0430 \u0432 ${path}: ${note}`);
     out.push("", "# \u0412\u043E\u0441\u043F\u0440\u043E\u0438\u0437\u0432\u0435\u0434\u0435\u043D\u0438\u0435 (\u0447\u0442\u043E \u043F\u043B\u0435\u0435\u0440 \u0412\u041A \u0432\u043A\u043B\u044E\u0447\u0430\u043B; error \u2014 \u043A\u043E\u0434 \u043E\u0448\u0438\u0431\u043A\u0438 \u043C\u0435\u0434\u0438\u0430, 4 = \u0438\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u043D\u0435 \u043F\u043E\u0434\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0435\u0442\u0441\u044F)");
@@ -157,6 +170,17 @@
     if (page.objectUrls) out.push(line("blob-\u0430\u0434\u0440\u0435\u0441\u0430, \u0441\u043E\u0437\u0434\u0430\u043D\u043D\u044B\u0435 \u0441\u0430\u043C\u043E\u0439 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435\u0439", `MediaSource \xD7${page.objectUrls.mediaSource}, \u0444\u0430\u0439\u043B\u043E\u0432 \xD7${page.objectUrls.blob}`));
     if (page.foreignKinds && Object.keys(page.foreignKinds).length) out.push(line("\u0447\u0443\u0436\u0438\u0435 \u0445\u043E\u0441\u0442\u044B \u043F\u043E \u0442\u0438\u043F\u0443 \u0444\u0430\u0439\u043B\u0430", JSON.stringify(page.foreignKinds)));
     out.push(line("\u0437\u0430\u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u043D\u043E \u043F\u043E\u043B\u0438\u0442\u0438\u043A\u043E\u0439 \u0431\u0435\u0437\u043E\u043F\u0430\u0441\u043D\u043E\u0441\u0442\u0438 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B (\u0445\u043E\u0441\u0442 \u0438 \u043F\u0440\u0430\u0432\u0438\u043B\u043E)", Object.keys(page.blockedByPolicy || {}).length ? JSON.stringify(page.blockedByPolicy) : "\u043D\u0438\u0447\u0435\u0433\u043E"));
+    out.push("", "# \u041A\u0430\u0440\u0442\u0438\u043D\u043A\u0438 \u043E\u0431\u043B\u043E\u0436\u0435\u043A (\u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442\u0441\u044F \u043B\u0438 \u043E\u0431\u044B\u0447\u043D\u044B\u043C \u0438 \xABcross-origin\xBB \u0441\u043F\u043E\u0441\u043E\u0431\u043E\u043C; \u043A\u0430\u043A\u0438\u0435 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0438\u0441\u044C \u043D\u0430 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435)");
+    for (const [host, r] of Object.entries(page.covers || {})) out.push(`  ${host}: \u043E\u0431\u044B\u0447\u043D\u044B\u043C ${r.plain}, cross-origin ${r.cors}`);
+    out.push(line("\u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0438\u0441\u044C", Object.keys(page.brokenImages || {}).length ? JSON.stringify(page.brokenImages) : "\u0442\u0430\u043A\u0438\u0445 \u043D\u0435\u0442"));
+    if (page.player && (page.player.current || (page.player.dom || []).length || page.player.fckCoverApplied)) {
+      out.push("", "# \u041F\u043B\u0435\u0435\u0440 (\u0444\u043E\u0440\u043C\u0430 \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u0438 \u043E\u0431\u043B\u043E\u0436\u043A\u0430 \u0432 DOM)");
+      if (page.player.current) out.push(line("\u0442\u0435\u043A\u0443\u0449\u0438\u0439 \u0442\u0440\u0435\u043A", page.player.current));
+      if (page.player.cur14Parts !== void 0) out.push(line("\u0441\u0441\u044B\u043B\u043E\u043A \u0432 \u0441\u043B\u043E\u0442\u0435 14", page.player.cur14Parts));
+      if (page.player.audioObj) out.push(line("audioObj", JSON.stringify(page.player.audioObj)));
+      if (page.player.fckCoverApplied !== void 0) out.push(line("\u043F\u043E\u0434\u0441\u0442\u0430\u043D\u043E\u0432\u043E\u043A \u043E\u0431\u043B\u043E\u0436\u043A\u0438 CSS", page.player.fckCoverApplied));
+      for (const d of page.player.dom || []) out.push(`  ${d}`);
+    }
     out.push("", "# \u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0435 \u0437\u0430\u043F\u0440\u043E\u0441\u044B \u043F\u043E \u043F\u043E\u0440\u044F\u0434\u043A\u0443 (\u0441\u0435\u043A\u0443\u043D\u0434\u044B \u0441 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B)");
     out.push(...(page.timeline || []).slice(-40));
     out.push("", "# \u0417\u0430\u043F\u0440\u043E\u0441\u044B \u043A \u0412\u041A (\u0430\u0434\u0440\u0435\u0441 \u0431\u0435\u0437 \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u043E\u0432; n \u2014 \u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0440\u0430\u0437; read \u2014 \u0440\u0430\u0437\u0431\u0438\u0440\u0430\u043B\u0438\u0441\u044C \u043B\u0438; found/patched \u2014 \u043D\u0430\u0439\u0434\u0435\u043D\u043E/\u043F\u043E\u0434\u043C\u0435\u043D\u0435\u043D\u043E \u0442\u0440\u0435\u043A\u043E\u0432)");
@@ -169,6 +193,14 @@
     audio_streams (\u0432\u0438\u0434\u044B \u043F\u043E\u0442\u043E\u043A\u043E\u0432): ${e.streams}`;
       if (e.shape) text += `
     \u0441\u0442\u0440\u0443\u043A\u0442\u0443\u0440\u0430 \u043E\u0442\u0432\u0435\u0442\u0430: ${e.shape}`;
+      for (const [i, other] of (e.shapes || []).slice(1).entries()) {
+        text += `
+    \u0434\u0440\u0443\u0433\u043E\u0439 \u0432\u0438\u0434 \u043E\u0442\u0432\u0435\u0442\u0430 \u2116${i + 2}:`;
+        if (other.blocks) text += `
+      \u0431\u043B\u043E\u043A\u0438 \u043A\u0430\u0442\u0430\u043B\u043E\u0433\u0430: ${other.blocks}`;
+        text += `
+      \u0441\u0442\u0440\u0443\u043A\u0442\u0443\u0440\u0430: ${other.shape}`;
+      }
       if (e.methods && e.methods.length) text += `
     \u043C\u0435\u0442\u043E\u0434\u044B \u0432\u043D\u0443\u0442\u0440\u0438 \u0437\u0430\u043F\u0440\u043E\u0441\u0430: ${e.methods.join(", ")}`;
       if (e.sniff && e.sniff.urlBearing) text += `
@@ -184,7 +216,7 @@
       out.push(text);
     }
     if (!rows.length) out.push("(\u0437\u0430\u043F\u0440\u043E\u0441\u043E\u0432 \u043A \u0412\u041A \u043D\u0435 \u0437\u0430\u043C\u0435\u0447\u0435\u043D\u043E: \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \xAB\u041C\u0443\u0437\u044B\u043A\u0443\xBB \u0443\u0436\u0435 \u041F\u041E\u0421\u041B\u0415 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u0432\u043A\u043B\u0430\u0434\u043A\u0438)");
-    return out.join("\n");
+    return scrub(out.join("\n"));
   }
 
   // src/popup/popup.js
@@ -265,8 +297,8 @@
     const { settings: stored } = await chrome.storage.local.get("settings");
     settings = normalizeSettings(stored);
     $("enabled").checked = settings.enabled;
+    $("markReplaced").checked = settings.markReplaced;
     $("yandexToken").value = settings.yandexToken;
-    $("debug").checked = settings.debug;
     const refreshState = () => {
       $("state").textContent = settings.enabled ? settings.lite ? "\u0443\u043F\u0440\u043E\u0449\u0451\u043D\u043D\u044B\u0439" : "\u0432\u043A\u043B\u044E\u0447\u0435\u043D\u043E" : "\u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D\u043E";
       $("state").dataset.on = settings.enabled ? "1" : "0";
@@ -298,7 +330,7 @@
       const { remote_meta, yandex_meta } = await chrome.storage.local.get(["remote_meta", "yandex_meta"]);
       const text = formatReport({
         version: chrome.runtime.getManifest().version,
-        settings: { enabled: settings.enabled, lite: settings.lite, debug: settings.debug, nameMatch: settings.nameMatch, jsonPattern: settings.adapter.jsonPattern, index: settings.adapter.index },
+        settings: { enabled: settings.enabled, lite: settings.lite, nameMatch: settings.nameMatch, jsonPattern: settings.adapter.jsonPattern, index: settings.adapter.index },
         page: reply?.ok ? reply.data : null,
         content: reply?.ok ? reply : null,
         list: remote_meta,
@@ -312,7 +344,7 @@
       if (!reply?.ok) return say(status, "\u0412\u043A\u043B\u0430\u0434\u043A\u0430 \u0412\u041A \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430. \u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 vk.ru, \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u043D\u0430 \u043D\u0435\u0439. \u041E\u0442\u0447\u0451\u0442 \u043D\u0438\u0436\u0435 \u0431\u0435\u0437 \u0434\u0430\u043D\u043D\u044B\u0445 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B.", "err");
       try {
         await navigator.clipboard.writeText(text);
-        say(status, settings.debug ? "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D\u043E. \u0412\u0441\u0442\u0430\u0432\u044C\u0442\u0435 \u0442\u0435\u043A\u0441\u0442 \u0432 \u0447\u0430\u0442." : "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D\u043E. \u0414\u0438\u0430\u0433\u043D\u043E\u0441\u0442\u0438\u043A\u0430 \u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D\u0430, \u043F\u043E\u044D\u0442\u043E\u043C\u0443 \u0447\u0430\u0441\u0442\u044C \u0431\u043B\u043E\u043A\u043E\u0432 \u043F\u0443\u0441\u0442\u0430; \u0431\u043B\u043E\u043A \xAB\u0421\u0435\u0440\u044B\u0435 \u0442\u0440\u0435\u043A\u0438\xBB \u0432\u0441\u0451 \u0440\u0430\u0432\u043D\u043E \u0437\u0430\u043F\u043E\u043B\u043D\u0435\u043D.", "ok");
+        say(status, "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D\u043E. \u0412\u0441\u0442\u0430\u0432\u044C\u0442\u0435 \u0442\u0435\u043A\u0441\u0442 \u0432 \u0447\u0430\u0442.", "ok");
       } catch {
         say(status, "\u0422\u0435\u043A\u0441\u0442 \u0432\u044B\u0434\u0435\u043B\u0435\u043D \u043D\u0438\u0436\u0435: \u043D\u0430\u0436\u043C\u0438\u0442\u0435 Ctrl+C \u0438 \u0432\u0441\u0442\u0430\u0432\u044C\u0442\u0435 \u0432 \u0447\u0430\u0442.", "ok");
       }
@@ -351,7 +383,7 @@
       if (result && result.ok === false) say(status, `\u041D\u0435 \u0432\u044B\u0448\u043B\u043E: ${result.error}`, "err");
       else await showNames();
     });
-    $("debug").addEventListener("change", (e) => save({ debug: e.target.checked }));
+    $("markReplaced").addEventListener("change", (e) => save({ markReplaced: e.target.checked }));
     $("saveToken").addEventListener("click", async () => {
       const status = $("tokenStatus");
       const raw = $("yandexToken").value.trim();

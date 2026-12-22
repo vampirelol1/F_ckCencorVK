@@ -7,7 +7,8 @@
 import { compileList, compileYandexList, isYandexList, safeUrl } from '../core/list.js'
 import { rebuildNames, resolveNames } from './names.js'
 import { DEFAULT_SETTINGS, normalizeSettings } from '../core/settings.js'
-import { UPDATE_ALARM, applyStaged, checkForUpdate, reloadSoon } from './selfupdate.js'
+import { loadLyrics, searchLyrics } from './lyrics.js'
+import { UPDATE_ALARM, applyStaged, checkForUpdate, reloadSoon, repoFileUrl } from './selfupdate.js'
 
 const ALARM = 'fckcensor-vk-refresh'
 const MAX_BYTES = 32 * 1024 * 1024
@@ -22,7 +23,7 @@ async function getMeta() {
     return remote_meta || {}
 }
 
-const clearList = () => chrome.storage.local.set({ remote_entries: [], remote_meta: {}, yandex_candidates: [], remote_names: [], yandex_meta: {} })
+const clearList = () => chrome.storage.local.set({ remote_entries: [], native_entries: [], remote_meta: {}, yandex_candidates: [], remote_names: [], yandex_meta: {} })
 
 const setMeta = patch => getMeta().then(meta => chrome.storage.local.set({ remote_meta: { ...meta, ...patch } }))
 
@@ -38,7 +39,54 @@ async function autoResolveNames() {
     }
 }
 
-export async function refreshList({ force = false } = {}) {
+// Replacements accepted by the repository owner (list/extra.json in the extension's repository): they apply to everyone and win over
+// the community list, because they are keyed by the VK track itself.
+const EXTRA_PATH = 'list/extra.json'
+
+async function publishRemote() {
+    const { remote_meta: meta, extra_entries: extra } = await chrome.storage.local.get(['remote_meta', 'extra_entries'])
+    const extras = Array.isArray(extra) ? extra : []
+    if (!meta || meta.kind === 'yandex' || !meta.kind) {
+        await chrome.storage.local.set({ remote_entries: extras })
+    } else {
+        const { native_entries: own } = await chrome.storage.local.get('native_entries')
+        await chrome.storage.local.set({ remote_entries: [...(Array.isArray(own) ? own : []), ...extras] })
+    }
+}
+
+export async function refreshExtras({ force = false } = {}) {
+    try {
+        const { extra_meta: old = {} } = await chrome.storage.local.get('extra_meta')
+        const headers = force || !old.etag ? {} : { 'If-None-Match': old.etag }
+        const response = await fetch(await repoFileUrl(EXTRA_PATH), { headers, cache: 'no-store', credentials: 'omit', redirect: 'follow' })
+        if (response.status === 304) return await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: '' } })
+        if (response.status === 404) {
+            // no such file yet: nothing to add
+            await chrome.storage.local.set({ extra_entries: [], extra_meta: { checkedAt: Date.now(), count: 0, error: '' } })
+        } else {
+            if (!response.ok) throw new Error(`HTTP ${response.status}`)
+            if (Number(response.headers.get('content-length')) > MAX_BYTES) throw new Error('Файл замен слишком большой')
+            const text = await response.text()
+            if (text.length > MAX_BYTES) throw new Error('Файл замен слишком большой')
+            const { entries } = compileList(JSON.parse(text), { extVersion: chrome.runtime.getManifest().version })
+            await chrome.storage.local.set({ extra_entries: [...entries], extra_meta: { etag: response.headers.get('etag') || '', checkedAt: Date.now(), count: entries.size, error: '' } })
+        }
+    } catch (error) {
+        // keep what we have
+        const { extra_meta: old = {} } = await chrome.storage.local.get('extra_meta')
+        await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: String((error && error.message) || error) } })
+    } finally {
+        await publishRemote()
+    }
+}
+
+export async function refreshList(options = {}) {
+    const result = await refreshMain(options)
+    await refreshExtras(options)
+    return result
+}
+
+async function refreshMain({ force = false } = {}) {
     const settings = await getSettings()
     const meta = await getMeta()
 
@@ -75,13 +123,13 @@ export async function refreshList({ force = false } = {}) {
         if (isYandexList(json)) {
             // list of the original addon: keyed by Yandex ids, so it is matched by name (see core/names.js)
             const { candidates, stats } = compileYandexList(json)
-            await chrome.storage.local.set({ remote_entries: [], yandex_candidates: candidates, remote_meta: { ...common, kind: 'yandex', count: candidates.length, stats } })
+            await chrome.storage.local.set({ remote_entries: [], native_entries: [], yandex_candidates: candidates, remote_meta: { ...common, kind: 'yandex', count: candidates.length, stats } })
             const names = await rebuildNames()
             if (!force) autoResolveNames()
             return { ok: true, kind: 'yandex', count: candidates.length, stats, ...names }
         }
         const { entries, stats } = compileList(json, { extVersion: chrome.runtime.getManifest().version })
-        await chrome.storage.local.set({ remote_entries: [...entries], yandex_candidates: [], remote_names: [], remote_meta: { ...common, kind: 'native', count: entries.size, stats } })
+        await chrome.storage.local.set({ remote_entries: [...entries], native_entries: [...entries], yandex_candidates: [], remote_names: [], remote_meta: { ...common, kind: 'native', count: entries.size, stats } })
         return { ok: true, count: entries.size, stats }
     } catch (error) {
         // keep whatever list we already have
@@ -137,6 +185,23 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === 'fck:resolve-names') {
         resolveNames().then(sendResponse)
+        return true
+    }
+    if (message?.type === 'fck:lyrics') {
+        const resolve = async () => {
+            if (typeof message.url === 'string' && message.url) {
+                const res = await loadLyrics(message.url)
+                if (res && Array.isArray(res.lines) && res.lines.length) {
+                    const ts = Array.isArray(res.timestamps) ? res.timestamps : []
+                    return { lines: res.lines, timestamps: ts, source: 'list', trace: `list:ok${ts.length >= 2 ? ':sync' : ''}` }
+                }
+            }
+            if (typeof message.title === 'string' && message.title && typeof message.artist === 'string' && message.artist) {
+                return await searchLyrics({ title: message.title, artist: message.artist, duration: message.duration })
+            }
+            return { lines: null, timestamps: [], source: '', trace: message.url ? 'list:miss' : 'no-meta' }
+        }
+        resolve().then(sendResponse)
         return true
     }
     if (message?.type === 'fck:selfupdate-check') {

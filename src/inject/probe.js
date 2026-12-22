@@ -4,9 +4,11 @@
 // only paths (hashes and numbers masked), counts and the names/types of fields. The user copies the report from the popup.
 //
 //  * `seen` / `result` run always and cost a Map update per request;
-//  * `sniff` reads response bodies of requests we would otherwise ignore, so it runs only in diagnostic mode.
+//  * `sniff` reads response bodies of requests we would otherwise ignore, so it is capped per page session.
 
 import { DEFAULT_INDEX, isAudioItem, isAudioObject, playlistSlotIndexes } from '../core/audio-item.js'
+import { requestParams } from '../core/insert.js'
+import { paramShapes } from '../core/lyrics.js'
 
 const MAX_ENDPOINTS = 80
 const MAX_SNIFF_BYTES = 8_000_000
@@ -18,7 +20,7 @@ export function maskPath(href) {
         const u = new URL(href, 'https://x.invalid')
         const path = u.pathname
             .split('/')
-            .map(seg => (/^\d+$/.test(seg) ? '#' : seg.length >= 16 && /[a-z]/i.test(seg) && /\d/.test(seg) && !seg.includes('.') ? '*' : seg))
+            .map(seg => (/^\d+$/.test(seg) ? '#' : seg.length >= 16 && /[a-z]/i.test(seg) && /\d/.test(seg) && !seg.includes('.') ? '*' : seg.replace(/\d{6,}/g, '#')))
             .join('/')
         const act = u.searchParams.get('act')
         return `${u.hostname}${path}${act && /^[\w-]{1,30}$/.test(act) ? `?act=${act}` : ''}`
@@ -139,7 +141,7 @@ function describeRow(win, title) {
     while ((node = walker.nextNode()) && steps++ < 20000) {
         if (node.nodeValue && node.nodeValue.trim() === title && node.parentElement) {
             const parts = []
-            for (let el = node.parentElement, i = 0; el && i < 7; el = el.parentElement, i++) {
+            for (let el = node.parentElement, i = 0; el && i < 10; el = el.parentElement, i++) {
                 const cs = win.getComputedStyle(el)
                 const classes = String(el.getAttribute('class') || '').split(/\s+/).filter(Boolean).slice(0, 4).join('.').slice(0, 90)
                 const extra = []
@@ -152,7 +154,7 @@ function describeRow(win, title) {
             // the picture of this row: which host it comes from and whether it loaded (no addresses, only host and size)
             const pics = []
             let rowEl = node.parentElement
-            for (let i = 0; i < 6 && rowEl.parentElement && !rowEl.querySelector('img, [style*="background-image"]'); i++) rowEl = rowEl.parentElement
+            for (let i = 0; i < 10 && rowEl.parentElement && !rowEl.querySelector('img, [style*="background-image"]'); i++) rowEl = rowEl.parentElement
             const hostOf = u => {
                 try {
                     return new URL(u, win.location.href).hostname.replace(/\d+/g, '#')
@@ -252,6 +254,32 @@ export function createProbe({ state, win = window }) {
     const fakeRequests = new Map() // requests that mention an added track: path -> count
     const hlsSlots = new Map() // slot index -> masked shape of a playlist address inside a positional track
     const arrayMisses = new Map() // positional tracks not matched although their artist is in the list
+    const answers = new Map() // requests about added releases / tracks: method and parameter shape -> what was done
+    // Do pictures load? VK's player may ask for them in the «cross-origin» way, which some hosts refuse: both ways are tried once.
+    const coverHosts = new Map() // host -> { plain, cors }
+    const brokenImages = new Map() // «host (crossorigin)» -> count
+    const hostOf = address => {
+        try {
+            return new URL(address, win.location?.href).hostname.replace(/\d+/g, '#')
+        } catch {
+            return ''
+        }
+    }
+    try {
+        win.document?.addEventListener(
+            'error',
+            e => {
+                const el = e.target
+                if (!el || el.tagName !== 'IMG') return
+                const key = `${hostOf(el.currentSrc || el.src)}${el.crossOrigin != null ? ' (crossorigin)' : ''}`
+                if (brokenImages.size < 12 || brokenImages.has(key)) brokenImages.set(key, (brokenImages.get(key) || 0) + 1)
+            },
+            true,
+        )
+    } catch {
+        /* no document in this environment */
+    }
+    const lyricNotes = new Map() // requests for lyrics: what the request looked like and what became of it
     const nameMisses = new Map() // VK items whose TITLE is in the name list but that were not accepted: why?
 
     const entry = key => {
@@ -288,18 +316,47 @@ export function createProbe({ state, win = window }) {
                 if (methods.length < 25 && !methods.includes(m[1])) methods.push(m[1])
             }
         },
+        /** A cover was put on a track: see once per host whether the page can load such pictures. */
+        cover(address) {
+            const host = hostOf(address)
+            if (!host || coverHosts.has(host) || coverHosts.size >= 6 || typeof win.Image !== 'function') return
+            const result = { plain: 'ждём', cors: 'ждём' }
+            coverHosts.set(host, result)
+            for (const [name, mode] of [['plain', null], ['cors', 'anonymous']]) {
+                const image = new win.Image()
+                if (mode) image.crossOrigin = mode
+                image.onload = () => (result[name] = 'загрузилась')
+                image.onerror = () => (result[name] = 'НЕ загрузилась')
+                image.src = address
+            }
+        },
         /** Tracks added to an artist list. */
         inserted(n) {
             insertedTotal += n
         },
         /** Adding tracks to an answer was considered: the outcome (added N, or why not). */
-        insertNote(href, text) {
-            const k = maskPath(href)
+        insertNote(href, text, kind) {
+            const k = maskPath(href) + (kind ? ` (${kind})` : '')
             if (insertNotes.size < 12 || insertNotes.has(k)) insertNotes.set(k, text)
         },
+        /** A request about something added: answered here, or left to VK because the method is not known. */
+        answered(method, params, done) {
+            const k = `${method} ${paramShapes(params)} -> ${done ? 'отвечено' : 'не умею отвечать'}`
+            if (answers.size < 20 || answers.has(k)) answers.set(k, (answers.get(k) || 0) + 1)
+        },
+        /** A request for the lyrics of a track (parameter names and the shape of their values only). */
+        lyrics(note) {
+            const k = `${note.params} | ${note.action}`
+            const old = lyricNotes.get(k)
+            if (old) old.n++
+            else if (lyricNotes.size < 10) lyricNotes.set(k, { ...note, n: 1 })
+        },
         /** A request that mentions an added track (the player asked VK about one): path only. */
-        fake(href) {
-            const k = maskPath(href)
+        fake(href, body) {
+            // which request VK makes for an added track or release: the path, the methods of a batch and the SHAPE of the parameters
+            const text = typeof body === 'string' ? body : body && typeof body.toString === 'function' && Object.prototype.toString.call(body) === '[object URLSearchParams]' ? body.toString() : ''
+            const methods = [...new Set([...text.matchAll(/(?:"|%22)method(?:"|%22)(?::|%3A)(?:"|%22)([A-Za-z]+\.[A-Za-z]+)/g)].map(m => m[1]))].slice(0, 8)
+            const k = [maskPath(href), methods.length ? `[${methods.join(', ')}]` : '', paramShapes(requestParams(href, text))].filter(Boolean).join(' ')
             if (fakeRequests.size < 20 || fakeRequests.has(k)) fakeRequests.set(k, (fakeRequests.get(k) || 0) + 1)
         },
         /** A title VK masks with asterisks (track or album): note it and whether the list gave the real one back. */
@@ -377,15 +434,25 @@ export function createProbe({ state, win = window }) {
         /** Diagnostic mode: structure (names and types only) of a response we parsed. */
         shape(href, text) {
             const e = entry(maskPath(href))
-            if (!e || e.shape || e.shapeTried || typeof text !== 'string' || text.length > MAX_SNIFF_BYTES) return
-            e.shapeTried = true // one attempt per endpoint, whatever the answer was
+            if (!e || typeof text !== 'string' || text.length > MAX_SNIFF_BYTES) return
+            e.shapeTries = (e.shapeTries || 0) + 1
+            if (e.shapeTries > 12 || (e.shapes || []).length >= 4) return // a few DIFFERENT answers per endpoint (artist page: main, releases, ...)
             try {
                 const value = JSON.parse(text.replace(/^\s*<!--/, '').replace(/^<!json>/, ''))
-                const out = JSON.stringify(shapeOf(value))
-                e.shape = out.length > 4500 ? `${out.slice(0, 4500)}…` : out
                 const blocks = describeBlocks(value)
-                if (blocks) e.blocks = blocks
-                const streams = findStreams(value)
+                const hasItems = Array.isArray(value?.payload?.[1]?.[0]) ? `|n=${value.payload[1][0].length > 0 ? 1 : 0}` : ''
+                const signature = `${Object.keys(value && typeof value === 'object' ? value.response || value : {}).slice(0, 30).join(',')}|${blocks || ''}${hasItems}`.slice(0, 600)
+                e.sigs ??= []
+                if (e.sigs.includes(signature)) return
+                e.sigs.push(signature)
+                const out = JSON.stringify(shapeOf(value))
+                const shape = out.length > 4500 ? `${out.slice(0, 4500)}…` : out
+                ;(e.shapes ??= []).push({ shape, blocks })
+                if (!e.shape) {
+                    e.shape = shape
+                    if (blocks) e.blocks = blocks
+                }
+                const streams = !e.streams && findStreams(value)
                 if (streams) {
                     const counts = new Map()
                     for (const x of streams.slice(0, 20)) {
@@ -454,7 +521,8 @@ export function createProbe({ state, win = window }) {
         arrayItem(item, ix, matched) {
             try {
                 for (const i of playlistSlotIndexes(item, ix)) {
-                    if (!hlsSlots.has(i)) hlsSlots.set(i, String(item[i]).replace(/[A-Za-z0-9_-]{8,}/g, '*').slice(0, 90))
+                    // the addresses carry the person's IP address and keys: only the frame around them is kept
+                    if (!hlsSlots.has(i)) hlsSlots.set(i, String(item[i]).replace(/https?:(?:\\?\/){2}[^"'\s]*/g, '<адрес>').replace(/\d+/g, '#').replace(/[A-Za-z0-9_-]{8,}/g, '*').slice(0, 90))
                 }
                 const names = state.names
                 if (matched || !names || typeof names.forArtist !== 'function' || arrayMisses.size >= 12) return
@@ -499,7 +567,7 @@ export function createProbe({ state, win = window }) {
             const audioEls = win.document ? [...win.document.querySelectorAll('audio')] : []
             return {
                 page: `${win.location.hostname}${maskPath(win.location.href).replace(/^[^/]*/, '')}`,
-                state: { enabled: state.enabled, debug: state.debug, patches: state.patches.size, names: state.names ? state.names.size : 0, jsonPattern: state.jsonRe.source },
+                state: { enabled: state.enabled, patches: state.patches.size, names: state.names ? state.names.size : 0, jsonPattern: state.jsonRe.source },
                 dataAudioElements: rows.length,
                 audioElements: audioEls.map(a => (a.currentSrc ? `${a.currentSrc.split(':')[0]}: ${maskPath(a.currentSrc)}` : 'no src')).slice(0, 5),
                 mediaRequests: resources,
@@ -538,6 +606,61 @@ export function createProbe({ state, win = window }) {
                 inserted: insertedTotal,
                 insertNotes: Object.fromEntries(insertNotes),
                 fakeRequests: Object.fromEntries(fakeRequests),
+                lyrics: [...lyricNotes.values()],
+                answers: Object.fromEntries(answers),
+                covers: Object.fromEntries(coverHosts),
+                brokenImages: Object.fromEntries(brokenImages),
+                player: (() => {
+                    let current = null
+                    let cur14Parts = 0
+                    let audioObj = null
+                    let fckCoverApplied = 0
+                    const dom = []
+                    let cur = null
+                    try {
+                        cur = win.getAudioPlayer?.()?.getCurrentAudio?.()
+                        if (cur && typeof cur === 'object') {
+                            const s = JSON.stringify(shapeOf(cur))
+                            current = s.length > 1200 ? `${s.slice(0, 1200)}…` : s
+                            cur14Parts = typeof cur[14] === 'string' && cur[14] ? cur[14].split(',').filter(Boolean).length : 0
+                            try {
+                                const o = win.AudioUtils?.audioTupleToAudioObject?.(cur)
+                                if (o && typeof o === 'object') {
+                                    audioObj = { coverUrl_s: urlKind(o.coverUrl_s), coverUrl_p: urlKind(o.coverUrl_p), hasThumb: !!o.thumb }
+                                }
+                            } catch {
+                                /* ignore */
+                            }
+                        }
+                    } catch {
+                        /* ignore */
+                    }
+                    try {
+                        fckCoverApplied = win.document?.querySelectorAll?.('[data-fck-cover]')?.length || 0
+                        const seenEls = new Set()
+                        const sel = '.top_audio_player_img, .audio_page_player_cover, [class*="AudioPlayer"] img, [class*="audio_player"] img'
+                        for (const el of win.document?.querySelectorAll(sel) || []) {
+                            if (seenEls.has(el) || dom.length >= 4) continue
+                            seenEls.add(el)
+                            const cls = String(el.getAttribute('class') || '').split(/\s+/).filter(Boolean).slice(0, 3).join('.').slice(0, 60)
+                            if (el.tagName === 'IMG') {
+                                const h = hostOf(el.currentSrc || el.src || '')
+                                dom.push(`img${cls ? `.${cls}` : ''}: ${h || 'без src'} ${el.naturalWidth || 0}x${el.naturalHeight || 0}`)
+                            } else {
+                                const m = /url\(["']?([^"')]+)/.exec(el.getAttribute('style') || '')
+                                const h = m ? hostOf(m[1]) : ''
+                                dom.push(`${el.tagName.toLowerCase()}${cls ? `.${cls}` : ''}: bg ${h || 'нет'}`)
+                            }
+                        }
+                        if (Array.isArray(cur) && typeof cur[3] === 'string' && cur[3]) {
+                            const rowDesc = describeRow(win, cur[3])
+                            if (rowDesc) dom.push(`row: ${rowDesc}`)
+                        }
+                    } catch {
+                        /* ignore */
+                    }
+                    return current || dom.length || fckCoverApplied ? { current, cur14Parts, audioObj, fckCoverApplied, dom } : null
+                })(),
             }
         },
     }

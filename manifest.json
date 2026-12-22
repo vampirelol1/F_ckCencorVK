@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "FckCensor VK",
+  "version": "0.5.0",
+  "description": "Подмена названий, обложек и аудио треков в ВК Музыке: свои правки и необязательный список автозамен. Идея — аддон FckCensor для Яндекс Музыки.",
+  "minimum_chrome_version": "111",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "permissions": ["storage", "alarms", "unlimitedStorage", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": ["https://raw.githubusercontent.com/*", "https://github.com/*", "https://api.github.com/*", "https://release-assets.githubusercontent.com/*", "https://objects.githubusercontent.com/*", "https://codeload.github.com/*", "https://lrclib.net/*", "https://lrc.red/*"],
+  "optional_host_permissions": ["https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "FckCensor VK", "default_popup": "popup.html" },
+  "commands": {
+    "open-editor": {
+      "suggested_key": { "default": "Alt+Shift+F" },
+      "description": "Открыть редактор подмен на странице ВК"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://vk.ru/*", "https://*.vk.ru/*", "https://vk.com/*", "https://*.vk.com/*"],
+      "js": ["inject.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://vk.ru/*", "https://*.vk.ru/*", "https://vk.com/*", "https://*.vk.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -37,6 +37,20 @@ export function coverAddress(uri) {
     return safeUrl(full.split('%%').join('400x400')) || ''
 }
 
+const SLOW_COVER_HOST = /(?:^|\.)genius\.com$/i
+function pickCover(listCover, yandexCover) {
+    const a = coverAddress(listCover)
+    const b = coverAddress(yandexCover)
+    if (!a) return b
+    if (!b) return a
+    try {
+        if (SLOW_COVER_HOST.test(new URL(a).hostname)) return b
+    } catch {
+        /* ignore */
+    }
+    return a
+}
+
 /**
  * VK hides profanity in titles with asterisks («ты у*****сь головой», «О***** Круг»). The real title is known from the list,
  * so a masked title is turned into a pattern: every run of asterisks stands for one or more letters. null when it is not masked
@@ -81,10 +95,23 @@ export function buildNameEntries(candidates, names) {
         }
         const d = c.durationSec || n?.d || 0
         const T = String(c.title || n?.t || '').slice(0, 300) // the list's own title is the real one; Yandex shows a replaced name for some tracks
-        const A = (n?.a?.length ? n.a : c.artists || []).map(a => String(a).slice(0, 200)).slice(0, 16)
-        const cv = coverAddress(n?.c) || coverAddress(c.cover)
+        const A = (c.artists?.length ? c.artists : n?.a || []).map(a => String(a).slice(0, 200)).slice(0, 16)
+        const cv = pickCover(c.cover, n?.c)
         const al = (typeof c.album === 'string' && c.album ? c.album : typeof n?.al === 'string' ? n.al : '').slice(0, 300)
-        for (const t of titles) entries.push({ t, a: artists, d, u: c.titleOnly ? '' : c.url, T, A, ...(cv ? { cv } : {}), ...(al ? { al } : {}) })
+        const cArtistsNorm = Array.isArray(c.artists) ? unique(c.artists.map(normArtist)) : []
+        const nArtistsNorm = Array.isArray(n?.a) ? unique(n.a.map(normArtist)) : []
+        const nAlbumArtistsNorm = Array.isArray(n?.aa) ? unique(n.aa.map(normArtist)) : []
+        const yandexAllArtists = unique([...nArtistsNorm, ...nAlbumArtistsNorm])
+        const yandexMismatch = cArtistsNorm.length > 0 && yandexAllArtists.length > 0 && !yandexAllArtists.some(a => cArtistsNorm.includes(a))
+        let aa = []
+        if (Array.isArray(c.albumArtists) && c.albumArtists.length) aa = unique(c.albumArtists.map(normArtist))
+        else if (yandexMismatch) aa = cArtistsNorm
+        else if (nAlbumArtistsNorm.length) aa = nAlbumArtistsNorm
+        const y = c.year > 0 ? c.year : !yandexMismatch && n?.y > 0 ? n.y : 0
+        const rd = typeof c.date === 'string' && c.date ? c.date : !yandexMismatch && typeof n?.rd === 'string' ? n.rd : ''
+        const at = c.albumType || (!yandexMismatch && (n?.at === 'single' || n?.at === 'compilation') ? n.at : '')
+        const came = { ...(y > 0 ? { y } : {}), ...(rd ? { rd } : {}), ...(at ? { at } : {}) }
+        for (const t of titles) entries.push({ t, a: artists, d, u: c.titleOnly ? '' : c.url, T, A, ...(aa.length ? { aa } : {}), ...(cv ? { cv } : {}), ...(al ? { al } : {}), ...(c.ly ? { ly: c.ly } : {}), ...came })
     }
     return { entries, unresolved }
 }
@@ -112,10 +139,15 @@ export function createNameIndex(entries = []) {
         return patch
     }
 
-    function find(title, artist, duration) {
+    /** Does the list's entry fit this VK track: a listed artist among the VK artists, and the lengths agree when both are known. */
+    const acceptor = (artist, duration) => {
         const d = duration > 0 && duration <= STUB_SECONDS ? 0 : duration
         const haystack = ` ${normArtist(artist)} `
-        const accepts = e => !(e.d > 0 && d > 0 && Math.abs(e.d - d) > DURATION_TOLERANCE) && e.a.some(a => haystack.includes(` ${a} `))
+        return e => !(e.d > 0 && d > 0 && Math.abs(e.d - d) > DURATION_TOLERANCE) && e.a.some(a => haystack.includes(` ${a} `))
+    }
+
+    function find(title, artist, duration) {
+        const accepts = acceptor(artist, duration)
         const pattern = maskPattern(title)
         if (pattern) {
             all ??= [...byTitle.values()].flat()
@@ -155,7 +187,22 @@ export function createNameIndex(entries = []) {
                     for (const e of list) {
                         if (!e.u || seen.has(e.u) || typeof e.T !== 'string' || !e.T || !Array.isArray(e.A) || !e.A.length) continue
                         seen.add(e.u)
-                        const track = { title: e.T, artists: e.A, durationSec: e.d, url: e.u, norm: e.t, cover: e.cv || '', album: e.al || '' }
+                        const track = {
+                            title: e.T,
+                            artists: e.A,
+                            primaryArtist: normArtist(e.A[0]),
+                            albumArtists: Array.isArray(e.aa) ? e.aa : [],
+                            albumType: typeof e.at === 'string' ? e.at : '',
+                            durationSec: e.d,
+                            url: e.u,
+                            norm: e.t,
+                            cover: e.cv || '',
+                            album: e.al || '',
+                            year: e.y || 0,
+                            date: e.rd || '',
+                            single: e.at === 'single',
+                            lyrics: typeof e.ly === 'string' ? e.ly : '',
+                        }
                         for (const a of e.a) {
                             const bucket = byArtist.get(a)
                             if (bucket) bucket.push(track)
@@ -165,6 +212,17 @@ export function createNameIndex(entries = []) {
                 }
             }
             return byArtist.get(normArtist(artist)) || []
+        },
+        /** Address of the lyrics file of a VK track (same rules as for the audio, the title may be masked), or null. */
+        lyricsFor(title, artist, duration) {
+            if (!byTitle.size || typeof title !== 'string' || typeof artist !== 'string') return null
+            const accepts = acceptor(artist, Number(duration) || 0)
+            const pattern = maskPattern(title)
+            if (pattern) all ??= [...byTitle.values()].flat()
+            const pool = pattern ? all : byTitle.get(normTitle(title))
+            if (!pool) return null
+            for (const e of pool) if (e.ly && (!pattern || pattern.test(e.t)) && accepts(e)) return e.ly
+            return null
         },
         /** The real title of an album VK shows masked («О***** Круг»), by the artist; null when unknown. */
         albumTitle(masked, artist) {

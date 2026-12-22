@@ -155,6 +155,20 @@ export function isYandexList(json) {
     return json !== null && typeof json === 'object' && Array.isArray(json.sources) && json.sources.some(s => s && Array.isArray(s.tracksStorages))
 }
 
+/** Lyrics files are read from GitHub only (the same place the list itself lives on): an address of any other host in a list is ignored. */
+const LYRICS_HOST = 'raw.githubusercontent.com'
+
+export function lyricsAddress(meta) {
+    const raw = meta && typeof meta === 'object' && meta.__fckCensor && typeof meta.__fckCensor.lyrics === 'string' ? meta.__fckCensor.lyrics : ''
+    if (!raw || raw.length > 300) return ''
+    const url = safeUrl(withScheme(raw))
+    try {
+        return url && new URL(url).hostname === LYRICS_HOST ? url : ''
+    } catch {
+        return ''
+    }
+}
+
 const withScheme = template => (/^[a-z][a-z0-9+.-]*:/i.test(template) ? template : `https://${template}`)
 
 /**
@@ -173,14 +187,40 @@ export function compileYandexList(json) {
         }
     }
 
-    // The list also names albums and says which tracks they hold: that gives the album title without asking Yandex.
+    // The list also names albums (with artists, covers, release dates, types) and says which tracks they hold: that gives release metadata without asking Yandex.
     const albumOf = new Map()
     for (const source of json.sources) {
         if (!source || typeof source.albums !== 'object' || source.albums === null) continue
         for (const album of Object.values(source.albums)) {
-            const title = album && typeof album.title === 'string' ? cleanText(album.title) : ''
-            if (!title || title.length > LIMITS.text || !Array.isArray(album.volumes)) continue
-            for (const volume of album.volumes) for (const t of Array.isArray(volume) ? volume : []) if (t && t.id !== undefined && !albumOf.has(String(t.id))) albumOf.set(String(t.id), title)
+            if (!album || typeof album !== 'object' || !Array.isArray(album.volumes)) continue
+            const rawTitle = typeof album.title === 'string' ? cleanText(album.title) : ''
+            const title = rawTitle && rawTitle.length <= LIMITS.text ? rawTitle : ''
+            const artists = Array.isArray(album.artists)
+                ? album.artists
+                    .map(a => (a && typeof a.name === 'string' ? cleanText(a.name) : ''))
+                    .filter(a => a && a.length <= LIMITS.text)
+                    .slice(0, 16)
+                : []
+            const cover = typeof album.coverUri === 'string' && album.coverUri.length <= 400 ? album.coverUri : ''
+            const date = typeof album.releaseDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(album.releaseDate) ? album.releaseDate.slice(0, 10) : ''
+            const year = date ? Number(date.slice(0, 4)) : Number.isInteger(album.year) && album.year > 1900 && album.year < 2200 ? album.year : 0
+            const type = album.type === 'single' || album.type === 'compilation' ? album.type : ''
+            if (!title && !artists.length && !cover && !year && !date && !type) continue
+            for (const volume of album.volumes) {
+                for (const t of Array.isArray(volume) ? volume : []) {
+                    if (!t || t.id === undefined) continue
+                    const tid = String(t.id)
+                    const prev = albumOf.get(tid) || {}
+                    albumOf.set(tid, {
+                        title: prev.title || title,
+                        artists: prev.artists?.length ? prev.artists : artists,
+                        cover: prev.cover || cover,
+                        year: prev.year || year,
+                        date: prev.date || date,
+                        type: prev.type || type,
+                    })
+                }
+            }
         }
     }
 
@@ -222,18 +262,32 @@ export function compileYandexList(json) {
                         if (artists.length) candidate.artists = artists
                     }
                 }
-                if (albumOf.has(id)) candidate.album = albumOf.get(id)
+                const alInfo = albumOf.get(id)
+                if (alInfo) {
+                    if (alInfo.title) candidate.album = alInfo.title
+                    if (alInfo.artists?.length) candidate.albumArtists = alInfo.artists
+                    if (!candidate.cover && alInfo.cover) candidate.cover = alInfo.cover
+                    if (alInfo.year) candidate.year = alInfo.year
+                    if (alInfo.date) candidate.date = alInfo.date
+                    if (alInfo.type) candidate.albumType = alInfo.type
+                }
+                const ly = lyricsAddress(m)
+                if (ly) candidate.ly = ly
                 byId.set(id, candidate)
             }
         }
     }
     // Tracks the list only RENAMES (no audio file): Yandex shows them masked («ты у*****сь головой»), and so does VK. They give the real title back.
+    // The same goes for tracks that only have a lyrics file: they are needed to give the lyrics back.
     for (const [id, m] of Object.entries(meta)) {
         if (byId.size >= LIMITS.maxEntries) break
-        if (byId.has(id) || !YANDEX_ID.test(id) || m === null || typeof m !== 'object' || typeof m.title !== 'string') continue
-        const title = cleanText(m.title)
-        if (!title || title.length > LIMITS.text) continue
-        const candidate = { id, url: '', titleOnly: true, title }
+        if (byId.has(id) || !YANDEX_ID.test(id) || m === null || typeof m !== 'object') continue
+        const title = typeof m.title === 'string' ? cleanText(m.title) : ''
+        const ly = lyricsAddress(m)
+        if ((!title || title.length > LIMITS.text) && !ly) continue
+        const candidate = { id, url: '', titleOnly: true }
+        if (title && title.length <= LIMITS.text) candidate.title = title
+        if (ly) candidate.ly = ly
         if (Array.isArray(m.artists)) {
             const artists = m.artists
                 .map(a => (a && typeof a.name === 'string' ? cleanText(a.name) : ''))

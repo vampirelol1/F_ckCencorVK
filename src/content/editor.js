@@ -2,6 +2,7 @@
 // and cannot be broken by (or break) VK's styles. It is opened from the popup or with Alt+Shift+F.
 
 import { parseTrackRef } from '../core/ids.js'
+import { censorshipIssueUrl } from '../core/issue.js'
 import { decodeEntities } from '../core/text.js'
 
 const CSS = `
@@ -243,6 +244,22 @@ export function createEditor({ local, store, getSeen }) {
             say('Подмена удалена, трек вернулся к оригиналу.', 'ok')
         })
 
+        const report = h('button', {}, 'Сообщить о цензуре')
+        report.addEventListener('click', () => {
+            const key = parseTrackRef(keyInput.value)
+            if (!key) return say('Укажите ID трека (вид -2001_456) или ссылку на него.', 'err')
+            const seen = getSeen().find(x => x.key === key)
+            const link = censorshipIssueUrl({
+                key,
+                title: seen ? decodeEntities(seen.title) : title.value,
+                artist: seen ? decodeEntities(seen.artist) : artist.value,
+                inList: !!store.getRemote(key),
+                version: chrome.runtime.getManifest().version,
+            })
+            window.open(link, '_blank', 'noopener')
+            say('Открыта страница GitHub с готовой заявкой: проверьте текст и нажмите «Submit new issue» (нужен вход в GitHub).', 'ok')
+        })
+
         queueMicrotask(fill)
         return h(
             'section',
@@ -259,6 +276,8 @@ export function createEditor({ local, store, getSeen }) {
             h('label', {}, 'Длительность, сек', duration),
             h('label', {}, h('span', {}, ignore, 'Не применять подмену из общего списка для этого трека')),
             h('div', { class: 'row' }, save, del),
+            h('div', { class: 'row' }, report),
+            h('div', { class: 'hint' }, 'Не нашли замену к трекам с блюром? «Сообщить о цензуре» откроет готовую заявку в репозитории расширения: после проверки замена появится у всех.'),
             status,
         )
     }

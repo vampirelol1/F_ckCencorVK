@@ -6,7 +6,8 @@
 //  * any error falls back to the untouched original value, the page must never break because of us;
 //  * results are cached per XHR instance, so repeated `responseText` reads cost nothing.
 
-import { mentionsSynthetic, requestParams } from '../core/insert.js'
+import { bodyToString, mentionsSynthetic, requestParams } from '../core/insert.js'
+import { batchRequests, flatParams } from '../core/synthetic.js'
 
 const VK_HOST = /(?:^|\.)vk\.(?:ru|com)$/i
 
@@ -38,17 +39,45 @@ export function installHooks({ win = window, state, engine, probe = null }) {
     const wanted = href => state.jsonRe.test(href) || href.includes('/audio') || href.includes('music')
     const foreign = probe ? (host, href) => probe.foreign(host, href) : undefined
     const sniffed = new WeakSet()
+    const syncRequests = new WeakSet() // synchronous XHR cannot be held back
+    // reading foreign answers for the report is always on, so it is capped: a long session must not pay for it
+    let sniffBudget = 150
+    let bodyBudget = 400
+    const LYRICS_CALL = /audio\.getLyrics/
+    // The list's lines for the lyrics a request asks for are fetched first (null when there is nothing to wait for)
+    const lyricsHold = (href, body) => {
+        try {
+            if (!state.enabled || !state.lyrics) return null
+            const text = bodyToString(body)
+            if (LYRICS_CALL.test(href)) return state.lyrics.prefetch(requestParams(href, text))
+            if (/batch\.call/.test(href) && text.includes('audio.getLyrics')) {
+                const reqs = batchRequests(text)
+                if (!reqs) return null
+                const waits = []
+                for (const one of reqs) {
+                    if (one.method !== 'audio.getLyrics') continue
+                    const p = state.lyrics.prefetch(flatParams(one))
+                    if (p) waits.push(p)
+                }
+                return waits.length ? Promise.all(waits) : null
+            }
+            return null
+        } catch {
+            return null
+        }
+    }
     const bodies = new WeakMap() // xhr -> request body (strings and URLSearchParams only), needed for the parameters of a few methods
     const requestOf = (href, body) => {
         let params
         return {
+            body,
             get params() {
                 return (params ??= requestParams(href, body))
             },
         }
     }
     const noteSynthetic = (href, body) => {
-        if (probe && state.synth && state.synth.size && (mentionsSynthetic(body) || mentionsSynthetic(href))) probe.fake(href)
+        if (probe && state.synth && state.synth.size && (mentionsSynthetic(body) || mentionsSynthetic(href))) probe.fake(href, body)
     }
     const run = (href, text, request) => {
         const before = engine.stats
@@ -65,9 +94,27 @@ export function installHooks({ win = window, state, engine, probe = null }) {
         try {
             const href = urls.get(this)
             if (href) {
-                if (typeof body === 'string' || (body && Object.prototype.toString.call(body) === '[object URLSearchParams]')) bodies.set(this, body)
-                noteSynthetic(href, typeof body === 'string' ? body : '')
-                if (state.debug && probe) probe.body(href, body)
+                const bodyStr = bodyToString(body)
+                if (bodyStr) bodies.set(this, bodyStr)
+                noteSynthetic(href, bodyStr)
+                if (state.debug && probe && bodyBudget > 0) {
+                    bodyBudget--
+                    probe.body(href, bodyStr)
+                }
+                const hold = syncRequests.has(this) ? null : lyricsHold(href, bodyStr)
+                if (hold) {
+                    // the request leaves as soon as the lines are here (or after a few seconds): the answer is completed when it arrives
+                    const self = this
+                    const args = arguments
+                    hold.then(() => {
+                        try {
+                            originalSend.apply(self, args)
+                        } catch {
+                            /* aborted in the meantime */
+                        }
+                    })
+                    return undefined
+                }
             }
         } catch {
             /* diagnostics must never break the request */
@@ -80,6 +127,7 @@ export function installHooks({ win = window, state, engine, probe = null }) {
         if (href) probe?.seen(href, wanted(href))
         if (href) urls.set(this, href)
         else urls.delete(this)
+        if (rest[0] === false) syncRequests.add(this)
         return originalOpen.call(this, method, url, ...rest)
     }
 
@@ -96,8 +144,9 @@ export function installHooks({ win = window, state, engine, probe = null }) {
                 const href = urls.get(this)
                 if (!href) return value
                 if (!wanted(href)) {
-                    if (state.debug && probe && !sniffed.has(this)) {
+                    if (state.debug && probe && !sniffed.has(this) && sniffBudget > 0) {
                         sniffed.add(this)
+                        sniffBudget--
                         try {
                             probe.sniff(href, value)
                         } catch {
@@ -119,7 +168,7 @@ export function installHooks({ win = window, state, engine, probe = null }) {
                         engine.json(value, href, requestOf(href, bodies.get(this)))
                     }
                 } catch (error) {
-                    if (state.debug) console.warn('[FckCensor VK] XHR transform failed', error)
+                    if (state.verbose) console.warn('[FckCensor VK] XHR transform failed', error)
                 }
                 return value
             },
@@ -128,29 +177,35 @@ export function installHooks({ win = window, state, engine, probe = null }) {
 
     if (typeof originalFetch === 'function') {
         win.fetch = function (input, init) {
-            const promise = originalFetch.apply(this, arguments)
             let href = null
             try {
                 href = absolute(typeof input === 'string' || input instanceof win.URL ? input : input && input.url, win, foreign)
             } catch {
                 href = null
             }
+            const bodyStr = href ? bodyToString(init && init.body) : ''
+            const hold = href ? lyricsHold(href, bodyStr) : null
+            const self = this
+            const args = arguments
+            const promise = hold ? hold.then(() => originalFetch.apply(self, args)) : originalFetch.apply(this, arguments)
             if (href) probe?.seen(href, wanted(href))
             if (href) {
                 try {
-                    noteSynthetic(href, init && typeof init.body === 'string' ? init.body : '')
+                    noteSynthetic(href, bodyStr)
                 } catch {
                     /* ignore */
                 }
             }
-            if (href && state.debug && probe) {
+            if (href && state.debug && probe && bodyBudget > 0) {
                 try {
-                    probe.body(href, init && init.body)
+                    bodyBudget--
+                    probe.body(href, bodyStr)
                 } catch {
                     /* diagnostics must never break the request */
                 }
             }
-            if (href && !wanted(href) && state.debug && probe) {
+            if (href && !wanted(href) && state.debug && probe && sniffBudget > 0) {
+                sniffBudget--
                 promise.then(r => r.clone().text()).then(t => probe.sniff(href, t)).catch(() => {})
             }
             if (!href || !wanted(href)) return promise
@@ -159,7 +214,7 @@ export function installHooks({ win = window, state, engine, probe = null }) {
                     const type = response.headers.get('content-type') || ''
                     if (type && !/json|text|javascript|html/i.test(type)) return response
                     const text = await response.clone().text()
-                    const out = run(href, text, requestOf(href, init && init.body))
+                    const out = run(href, text, requestOf(href, bodyStr))
                     if (out === text) return response
                     const headers = new Headers(response.headers)
                     headers.delete('content-length')
@@ -172,7 +227,7 @@ export function installHooks({ win = window, state, engine, probe = null }) {
                     }
                     return copy
                 } catch (error) {
-                    if (state.debug) console.warn('[FckCensor VK] fetch transform failed', error)
+                    if (state.verbose) console.warn('[FckCensor VK] fetch transform failed', error)
                     return response
                 }
             })

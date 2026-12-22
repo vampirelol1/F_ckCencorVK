@@ -114,6 +114,17 @@
   function isYandexList(json) {
     return json !== null && typeof json === "object" && Array.isArray(json.sources) && json.sources.some((s) => s && Array.isArray(s.tracksStorages));
   }
+  var LYRICS_HOST = "raw.githubusercontent.com";
+  function lyricsAddress(meta) {
+    const raw = meta && typeof meta === "object" && meta.__fckCensor && typeof meta.__fckCensor.lyrics === "string" ? meta.__fckCensor.lyrics : "";
+    if (!raw || raw.length > 300) return "";
+    const url = safeUrl(withScheme(raw));
+    try {
+      return url && new URL(url).hostname === LYRICS_HOST ? url : "";
+    } catch {
+      return "";
+    }
+  }
   var withScheme = (template) => /^[a-z][a-z0-9+.-]*:/i.test(template) ? template : `https://${template}`;
   function compileYandexList(json) {
     const byId = /* @__PURE__ */ new Map();
@@ -129,9 +140,30 @@
     for (const source of json.sources) {
       if (!source || typeof source.albums !== "object" || source.albums === null) continue;
       for (const album of Object.values(source.albums)) {
-        const title = album && typeof album.title === "string" ? cleanText(album.title) : "";
-        if (!title || title.length > LIMITS.text || !Array.isArray(album.volumes)) continue;
-        for (const volume of album.volumes) for (const t of Array.isArray(volume) ? volume : []) if (t && t.id !== void 0 && !albumOf.has(String(t.id))) albumOf.set(String(t.id), title);
+        if (!album || typeof album !== "object" || !Array.isArray(album.volumes)) continue;
+        const rawTitle = typeof album.title === "string" ? cleanText(album.title) : "";
+        const title = rawTitle && rawTitle.length <= LIMITS.text ? rawTitle : "";
+        const artists = Array.isArray(album.artists) ? album.artists.map((a) => a && typeof a.name === "string" ? cleanText(a.name) : "").filter((a) => a && a.length <= LIMITS.text).slice(0, 16) : [];
+        const cover = typeof album.coverUri === "string" && album.coverUri.length <= 400 ? album.coverUri : "";
+        const date = typeof album.releaseDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(album.releaseDate) ? album.releaseDate.slice(0, 10) : "";
+        const year = date ? Number(date.slice(0, 4)) : Number.isInteger(album.year) && album.year > 1900 && album.year < 2200 ? album.year : 0;
+        const type = album.type === "single" || album.type === "compilation" ? album.type : "";
+        if (!title && !artists.length && !cover && !year && !date && !type) continue;
+        for (const volume of album.volumes) {
+          for (const t of Array.isArray(volume) ? volume : []) {
+            if (!t || t.id === void 0) continue;
+            const tid = String(t.id);
+            const prev = albumOf.get(tid) || {};
+            albumOf.set(tid, {
+              title: prev.title || title,
+              artists: prev.artists?.length ? prev.artists : artists,
+              cover: prev.cover || cover,
+              year: prev.year || year,
+              date: prev.date || date,
+              type: prev.type || type
+            });
+          }
+        }
       }
     }
     for (const source of json.sources) {
@@ -169,17 +201,30 @@
               if (artists.length) candidate.artists = artists;
             }
           }
-          if (albumOf.has(id)) candidate.album = albumOf.get(id);
+          const alInfo = albumOf.get(id);
+          if (alInfo) {
+            if (alInfo.title) candidate.album = alInfo.title;
+            if (alInfo.artists?.length) candidate.albumArtists = alInfo.artists;
+            if (!candidate.cover && alInfo.cover) candidate.cover = alInfo.cover;
+            if (alInfo.year) candidate.year = alInfo.year;
+            if (alInfo.date) candidate.date = alInfo.date;
+            if (alInfo.type) candidate.albumType = alInfo.type;
+          }
+          const ly = lyricsAddress(m);
+          if (ly) candidate.ly = ly;
           byId.set(id, candidate);
         }
       }
     }
     for (const [id, m] of Object.entries(meta)) {
       if (byId.size >= LIMITS.maxEntries) break;
-      if (byId.has(id) || !YANDEX_ID.test(id) || m === null || typeof m !== "object" || typeof m.title !== "string") continue;
-      const title = cleanText(m.title);
-      if (!title || title.length > LIMITS.text) continue;
-      const candidate = { id, url: "", titleOnly: true, title };
+      if (byId.has(id) || !YANDEX_ID.test(id) || m === null || typeof m !== "object") continue;
+      const title = typeof m.title === "string" ? cleanText(m.title) : "";
+      const ly = lyricsAddress(m);
+      if ((!title || title.length > LIMITS.text) && !ly) continue;
+      const candidate = { id, url: "", titleOnly: true };
+      if (title && title.length <= LIMITS.text) candidate.title = title;
+      if (ly) candidate.ly = ly;
       if (Array.isArray(m.artists)) {
         const artists = m.artists.map((a) => a && typeof a.name === "string" ? cleanText(a.name) : "").filter((a) => a && a.length <= LIMITS.text).slice(0, 16);
         if (artists.length) candidate.artists = artists;
@@ -207,6 +252,30 @@
     const full = /^[a-z][a-z0-9+.-]*:/i.test(uri) ? uri : `https://${uri}`;
     return safeUrl(full.split("%%").join("400x400")) || "";
   }
+  var SLOW_COVER_HOST = /(?:^|\.)genius\.com$/i;
+  function pickCover(listCover, yandexCover) {
+    const a = coverAddress(listCover);
+    const b = coverAddress(yandexCover);
+    if (!a) return b;
+    if (!b) return a;
+    try {
+      if (SLOW_COVER_HOST.test(new URL(a).hostname)) return b;
+    } catch {
+    }
+    return a;
+  }
+  function maskPattern(title) {
+    if (typeof title !== "string" || !title.includes("*")) return null;
+    const clean = title.normalize("NFKC").toLowerCase().replace(/ё/g, "\u0435").replace(BRACKET_CREDIT, " ").replace(TAIL_CREDIT, " ");
+    const parts = clean.split(/\*+/);
+    if (parts.join("").replace(NON_WORD, "").length < 2) return null;
+    const source = parts.map((p) => p.replace(NON_WORD, " ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\p{L}\\p{N}]+").replace(/ +/g, " ").trim();
+    try {
+      return new RegExp(`^${source}$`, "u");
+    } catch {
+      return null;
+    }
+  }
   var unique = (list) => [...new Set(list.filter(Boolean))];
   function buildNameEntries(candidates, names) {
     const entries = [];
@@ -221,10 +290,23 @@
       }
       const d = c.durationSec || n?.d || 0;
       const T = String(c.title || n?.t || "").slice(0, 300);
-      const A = (n?.a?.length ? n.a : c.artists || []).map((a) => String(a).slice(0, 200)).slice(0, 16);
-      const cv = coverAddress(n?.c) || coverAddress(c.cover);
+      const A = (c.artists?.length ? c.artists : n?.a || []).map((a) => String(a).slice(0, 200)).slice(0, 16);
+      const cv = pickCover(c.cover, n?.c);
       const al = (typeof c.album === "string" && c.album ? c.album : typeof n?.al === "string" ? n.al : "").slice(0, 300);
-      for (const t of titles) entries.push({ t, a: artists, d, u: c.titleOnly ? "" : c.url, T, A, ...cv ? { cv } : {}, ...al ? { al } : {} });
+      const cArtistsNorm = Array.isArray(c.artists) ? unique(c.artists.map(normArtist)) : [];
+      const nArtistsNorm = Array.isArray(n?.a) ? unique(n.a.map(normArtist)) : [];
+      const nAlbumArtistsNorm = Array.isArray(n?.aa) ? unique(n.aa.map(normArtist)) : [];
+      const yandexAllArtists = unique([...nArtistsNorm, ...nAlbumArtistsNorm]);
+      const yandexMismatch = cArtistsNorm.length > 0 && yandexAllArtists.length > 0 && !yandexAllArtists.some((a) => cArtistsNorm.includes(a));
+      let aa = [];
+      if (Array.isArray(c.albumArtists) && c.albumArtists.length) aa = unique(c.albumArtists.map(normArtist));
+      else if (yandexMismatch) aa = cArtistsNorm;
+      else if (nAlbumArtistsNorm.length) aa = nAlbumArtistsNorm;
+      const y = c.year > 0 ? c.year : !yandexMismatch && n?.y > 0 ? n.y : 0;
+      const rd = typeof c.date === "string" && c.date ? c.date : !yandexMismatch && typeof n?.rd === "string" ? n.rd : "";
+      const at = c.albumType || (!yandexMismatch && (n?.at === "single" || n?.at === "compilation") ? n.at : "");
+      const came = { ...y > 0 ? { y } : {}, ...rd ? { rd } : {}, ...at ? { at } : {} };
+      for (const t of titles) entries.push({ t, a: artists, d, u: c.titleOnly ? "" : c.url, T, A, ...aa.length ? { aa } : {}, ...cv ? { cv } : {}, ...al ? { al } : {}, ...c.ly ? { ly: c.ly } : {}, ...came });
     }
     return { entries, unresolved };
   }
@@ -237,13 +319,15 @@
     enabled: true,
     lite: false,
     // lite mode: only audio replacement, no text/cover overrides
-    debug: false,
-    // verbose console diagnostics in the VK tab
+    verbose: false,
+    // messages in the console of the VK tab (no switch in the popup; the report is always as detailed as it can be)
     listUrl: "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json",
     // community list of FckCensor (see src/core/list.js for the formats); empty = own replacements only
     refreshHours: 6,
     nameMatch: true,
     // recognise tracks of FckCensor-style lists by artist + title
+    markReplaced: true,
+    // a sign after the title of replaced tracks
     insertTracks: true,
     // add the list's tracks that VK does not show to an artist's track list
     yandexToken: "",
@@ -251,13 +335,13 @@
     adapter: Object.freeze({
       escapeText: true,
       // legacy VK renders titles with innerHTML, so overrides are HTML-escaped
-      jsonPattern: "audio|music|al_|catalog|playlist|mix|batch\\.call",
+      jsonPattern: "audio|music|al_|catalog|playlist|mix|batch\\.call|lyric",
       // only responses whose URL matches are parsed as JSON (batch.call carries the track lists of albums and VK Mix)
       index: {}
       // overrides for positions in VK's audio item array, e.g. {"title": 3}
     })
   });
-  var OLD_DEFAULT_PATTERNS = /* @__PURE__ */ new Set(["audio|music|al_", "audio|music|al_|catalog|playlist|mix"]);
+  var OLD_DEFAULT_PATTERNS = /* @__PURE__ */ new Set(["audio|music|al_", "audio|music|al_|catalog|playlist|mix", "audio|music|al_|catalog|playlist|mix|batch\\.call"]);
   var INDEX_KEYS = Object.keys(DEFAULT_INDEX);
   function cleanToken(raw) {
     if (typeof raw !== "string") return "";
@@ -282,9 +366,10 @@
     return {
       enabled: r.enabled !== false,
       lite: r.lite === true,
-      debug: r.debug === true,
+      verbose: r.verbose === true,
       listUrl: typeof r.listUrl === "string" ? r.listUrl ? safeUrl(r.listUrl) || "" : "" : DEFAULT_SETTINGS.listUrl,
       nameMatch: r.nameMatch !== false,
+      markReplaced: r.markReplaced !== false,
       insertTracks: r.insertTracks !== false,
       yandexToken: cleanToken(r.yandexToken),
       refreshHours: Number.isFinite(hours) ? Math.min(168, Math.max(1, Math.round(hours))) : DEFAULT_SETTINGS.refreshHours,
@@ -384,7 +469,7 @@
       const { yandex_candidates, yandex_names, settings } = await chrome.storage.local.get(["yandex_candidates", "yandex_names", "settings"]);
       const candidates = Array.isArray(yandex_candidates) ? yandex_candidates : [];
       const names = yandex_names && typeof yandex_names === "object" ? { ...yandex_names } : {};
-      const todo = candidates.map((c) => c.id).filter((id) => id.length <= 12 && (!names[id] || (names[id].m ? Date.now() - names[id].m > RETRY_MISSING_MS : names[id].c === void 0 || names[id].al === void 0)));
+      const todo = candidates.map((c) => c.id).filter((id) => id.length <= 12 && (!names[id] || (names[id].m ? Date.now() - names[id].m > RETRY_MISSING_MS : names[id].c === void 0 || names[id].al === void 0 || names[id].y === void 0 || names[id].aa === void 0)));
       const { yandexToken } = normalizeSettings(settings);
       const base = await apiBase();
       const { yandex_profile } = await chrome.storage.local.get("yandex_profile");
@@ -434,6 +519,12 @@
           if (Number.isFinite(t.durationMs) && t.durationMs > 0) names[id].d = Math.round(t.durationMs / 1e3);
           const cover = typeof t.coverUri === "string" ? t.coverUri : Array.isArray(t.albums) && typeof t.albums[0]?.coverUri === "string" ? t.albums[0].coverUri : "";
           names[id].al = (Array.isArray(t.albums) && typeof t.albums[0]?.title === "string" ? t.albums[0].title : "").slice(0, 300);
+          const album = Array.isArray(t.albums) && t.albums[0] && typeof t.albums[0] === "object" ? t.albums[0] : {};
+          const albumArtists = Array.isArray(album.artists) ? album.artists.map((a) => a && typeof a.name === "string" ? a.name.slice(0, 200) : "").filter(Boolean).slice(0, 16) : [];
+          names[id].aa = albumArtists;
+          names[id].y = Number.isInteger(album.year) && album.year > 1900 && album.year < 2200 ? album.year : 0;
+          if (typeof album.releaseDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(album.releaseDate)) names[id].rd = album.releaseDate.slice(0, 10);
+          if (album.type === "single" || album.type === "compilation") names[id].at = album.type;
           names[id].c = cover.slice(0, 400);
         }
         for (const id of ids) if (!answered.has(id)) names[id] = { m: Date.now() };
@@ -452,6 +543,431 @@
     } finally {
       running = false;
     }
+  }
+
+  // src/core/lyrics.js
+  var MAX_LINES = 600;
+  var MAX_LINE = 400;
+  var LYRICS_DURATION_TOLERANCE = 15;
+  var TAG_LINE = /^\[[a-z]{2,10}:[^\]]*\]$/i;
+  var LINE_TIME = /\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g;
+  var LINE_TIME_CAP = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
+  var WORD_TIME = /<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>/g;
+  var OFFSET_TAG = /^\[offset:\s*([+-]?\d+)\s*\]$/i;
+  var DEFAULT_LINE_MS = 4e3;
+  var cleanLine = (raw) => {
+    let s = String(raw || "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/</g, "\uFF1C").replace(/>/g, "\uFF1E").replace(/\s+/g, " ").trim();
+    if (s.length > MAX_LINE) s = s.slice(0, MAX_LINE);
+    return s;
+  };
+  var fracToMs = (frac) => {
+    if (!frac) return 0;
+    if (frac.length === 1) return Number(frac) * 100;
+    if (frac.length === 2) return Number(frac) * 10;
+    return Number(frac.slice(0, 3));
+  };
+  function lrcToLines(text) {
+    if (typeof text !== "string" || !text) return [];
+    const lines = [];
+    for (const raw of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+      const trimmed = raw.trim();
+      if (TAG_LINE.test(trimmed)) continue;
+      const s = cleanLine(trimmed.replace(LINE_TIME, "").replace(WORD_TIME, ""));
+      if (!s && (!lines.length || lines[lines.length - 1] === "")) continue;
+      lines.push(s);
+      if (lines.length >= MAX_LINES) break;
+    }
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  }
+  function lrcToSynced(text) {
+    const lines = lrcToLines(text);
+    if (typeof text !== "string" || !text) return { lines, timestamps: [] };
+    let offsetMs = 0;
+    const rawRows = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+    for (const raw of rawRows) {
+      const m = OFFSET_TAG.exec(raw.trim());
+      if (m) {
+        offsetMs = Number(m[1]) || 0;
+        break;
+      }
+    }
+    const timed = [];
+    for (const raw of rawRows) {
+      const trimmed = raw.trim();
+      if (TAG_LINE.test(trimmed)) continue;
+      const marks = [...trimmed.matchAll(LINE_TIME_CAP)];
+      if (!marks.length) continue;
+      const line = cleanLine(trimmed.replace(LINE_TIME, "").replace(WORD_TIME, ""));
+      for (const m of marks) {
+        const ms = Number(m[1]) * 6e4 + Number(m[2]) * 1e3 + fracToMs(m[3]) + offsetMs;
+        timed.push({ begin: Math.max(0, Math.round(ms)), line });
+      }
+    }
+    timed.sort((a, b) => a.begin - b.begin);
+    const timestamps = [];
+    for (let i = 0; i < timed.length && timestamps.length < MAX_LINES; i++) {
+      const item = timed[i];
+      if (!item.line) continue;
+      const next = timed[i + 1];
+      const end = next && next.begin > item.begin ? next.begin : item.begin + DEFAULT_LINE_MS;
+      timestamps.push({ begin: item.begin, end, line: item.line });
+    }
+    return { lines, timestamps: timestamps.length >= 2 ? timestamps : [] };
+  }
+  var XML_ENTITIES = { amp: "&", apos: "'", quot: '"', lt: "<", gt: ">" };
+  var decodeXml = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|apos|quot|lt|gt);/gi, (m, code) => {
+    const lower = code.toLowerCase();
+    if (lower in XML_ENTITIES) return XML_ENTITIES[lower];
+    if (lower.startsWith("#x")) {
+      const n = parseInt(lower.slice(2), 16);
+      return Number.isFinite(n) && n > 0 && n <= 1114111 ? String.fromCodePoint(n) : "";
+    }
+    if (lower.startsWith("#")) {
+      const n = parseInt(lower.slice(1), 10);
+      return Number.isFinite(n) && n > 0 && n <= 1114111 ? String.fromCodePoint(n) : "";
+    }
+    return m;
+  });
+  function parseTtmlTime(str) {
+    if (typeof str !== "string") return null;
+    const s = str.trim();
+    let m = /^(\d+(?:\.\d+)?)ms$/i.exec(s);
+    if (m) return Math.round(Number(m[1]));
+    m = /^(\d+(?:\.\d+)?)s?$/i.exec(s);
+    if (m) return Math.round(Number(m[1]) * 1e3);
+    m = /^(?:(\d+):)?(\d{1,2}):(\d{2}(?:\.\d+)?)$/.exec(s);
+    if (m) {
+      const h = m[1] ? Number(m[1]) : 0;
+      const min = Number(m[2]);
+      const sec = Number(m[3]);
+      return Math.round((h * 3600 + min * 60 + sec) * 1e3);
+    }
+    return null;
+  }
+  function ttmlToLines(xml) {
+    if (typeof xml !== "string" || !xml) return [];
+    const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(xml);
+    const content = bodyMatch ? bodyMatch[1] : xml;
+    const divs = [...content.matchAll(/<div\b[^>]*>([\s\S]*?)<\/div>/gi)].map((m) => m[1]);
+    const blocks = divs.length ? divs : [content];
+    const lines = [];
+    for (const block of blocks) {
+      const paras = [...block.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)];
+      if (!paras.length) continue;
+      if (lines.length && lines[lines.length - 1] !== "") {
+        lines.push("");
+        if (lines.length >= MAX_LINES) break;
+      }
+      for (const p of paras) {
+        const s = cleanLine(decodeXml(p[1].replace(/<[^>]+>/g, "")));
+        if (!s) continue;
+        lines.push(s);
+        if (lines.length >= MAX_LINES) break;
+      }
+      if (lines.length >= MAX_LINES) break;
+    }
+    while (lines.length && lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  }
+  function ttmlToSynced(xml) {
+    const lines = ttmlToLines(xml);
+    if (typeof xml !== "string" || !xml) return { lines, timestamps: [] };
+    const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(xml);
+    const content = bodyMatch ? bodyMatch[1] : xml;
+    const paras = [...content.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi)];
+    const raw = [];
+    for (const p of paras) {
+      const attrs = p[1] || "";
+      const beginMatch = /\bbegin\s*=\s*["']([^"']+)["']/i.exec(attrs);
+      const endMatch = /\bend\s*=\s*["']([^"']+)["']/i.exec(attrs);
+      const begin = beginMatch ? parseTtmlTime(beginMatch[1]) : null;
+      const end = endMatch ? parseTtmlTime(endMatch[1]) : null;
+      const line = cleanLine(decodeXml(p[2].replace(/<[^>]+>/g, "")));
+      if (begin === null || !line) continue;
+      raw.push({ begin, end, line });
+      if (raw.length >= MAX_LINES) break;
+    }
+    const timestamps = raw.map((item, i) => {
+      const next = raw[i + 1];
+      const end = item.end !== null && item.end > item.begin ? item.end : next && next.begin > item.begin ? next.begin : item.begin + DEFAULT_LINE_MS;
+      return { begin: item.begin, end, line: item.line };
+    });
+    return { lines, timestamps: timestamps.length >= 2 ? timestamps : [] };
+  }
+  function matchTrackMeta(itemTitle, itemArtist, itemDur, wantTitle, pattern, wantArtistFull, wantArtists, durationSec) {
+    const rTitle = normTitle(itemTitle || "");
+    if (!rTitle) return -1;
+    if (pattern ? !pattern.test(rTitle) : rTitle !== wantTitle) return -1;
+    const rArtistNorm = normArtist(itemArtist || "");
+    if (!rArtistNorm) return -1;
+    const rHay = ` ${rArtistNorm} `;
+    const artistOk = ` ${wantArtistFull} `.includes(rHay) || wantArtists.some((a) => rHay.includes(` ${a} `));
+    if (!artistOk) return -1;
+    const rDur = Number(itemDur) > 0 ? Number(itemDur) : 0;
+    const diff = durationSec > 0 && rDur > 0 ? Math.abs(rDur - durationSec) : 0;
+    if (durationSec > 0 && rDur > 0 && diff > LYRICS_DURATION_TOLERANCE) return -1;
+    return diff;
+  }
+  function pickLrclibSynced(results, title, artist, durationSec = 0) {
+    if (!Array.isArray(results) || !results.length || typeof title !== "string" || typeof artist !== "string") return null;
+    const wantTitle = normTitle(title);
+    const pattern = maskPattern(title);
+    if (!wantTitle && !pattern) return null;
+    const wantArtistFull = normArtist(artist);
+    const wantArtists = artist.split(/\s*(?:,|&|feat\.?|ft\.?|x|×)\s*/i).map(normArtist).filter(Boolean);
+    if (!wantArtistFull && !wantArtists.length) return null;
+    const d = Number(durationSec) > 0 ? Number(durationSec) : 0;
+    let bestSynced = null;
+    let bestSyncedDiff = Infinity;
+    let bestPlain = null;
+    let bestPlainDiff = Infinity;
+    for (const r of results) {
+      if (!r || typeof r !== "object" || r.instrumental) continue;
+      const syncedText = typeof r.syncedLyrics === "string" && r.syncedLyrics.trim() ? r.syncedLyrics : "";
+      const plainText = typeof r.plainLyrics === "string" && r.plainLyrics.trim() ? r.plainLyrics : "";
+      if (!syncedText && !plainText) continue;
+      const diff = matchTrackMeta(r.trackName || r.name || "", r.artistName || "", r.duration, wantTitle, pattern, wantArtistFull, wantArtists, d);
+      if (diff === -1) continue;
+      if (syncedText && diff < bestSyncedDiff) {
+        bestSynced = syncedText;
+        bestSyncedDiff = diff;
+      } else if (!syncedText && plainText && diff < bestPlainDiff) {
+        bestPlain = plainText;
+        bestPlainDiff = diff;
+      }
+    }
+    if (bestSynced) {
+      const res = lrcToSynced(bestSynced);
+      if (res.lines.length) return res;
+    }
+    if (bestPlain) {
+      const lines = lrcToLines(bestPlain);
+      if (lines.length) return { lines, timestamps: [] };
+    }
+    return null;
+  }
+  function pickLrcRed(hits, title, artist, durationSec = 0) {
+    if (!Array.isArray(hits) || !hits.length || typeof title !== "string" || typeof artist !== "string") return null;
+    const wantTitle = normTitle(title);
+    const pattern = maskPattern(title);
+    if (!wantTitle && !pattern) return null;
+    const wantArtistFull = normArtist(artist);
+    const wantArtists = artist.split(/\s*(?:,|&|feat\.?|ft\.?|x|×)\s*/i).map(normArtist).filter(Boolean);
+    if (!wantArtistFull && !wantArtists.length) return null;
+    const d = Number(durationSec) > 0 ? Number(durationSec) : 0;
+    let best = null;
+    let bestDiff = Infinity;
+    for (const h of hits) {
+      if (!h || typeof h !== "object" || typeof h.isrc !== "string" || !/^[A-Z0-9]{12}$/i.test(h.isrc)) continue;
+      const diff = matchTrackMeta(h.title || "", h.artist || "", h.duration, wantTitle, pattern, wantArtistFull, wantArtists, d);
+      if (diff === -1) continue;
+      if (diff < bestDiff) {
+        best = h.isrc.toUpperCase();
+        bestDiff = diff;
+      }
+    }
+    return best ? { isrc: best } : null;
+  }
+
+  // src/background/lyrics.js
+  var CACHE = "fck-lyrics-v2";
+  var MAX_BYTES = 300 * 1024;
+  var MAX_CACHED = 2500;
+  var MISS_TTL_MS = 10 * 60 * 1e3;
+  var PROVIDER_TIMEOUT_MS = 4e3;
+  var LRC_RED_CLIENT = "FckCensorVK/0.5.0 (https://github.com/fcensor-data/FkCensorData)";
+  var lyricsMisses = /* @__PURE__ */ new Map();
+  var isLyricsAddress = (url) => {
+    try {
+      const u = new URL(url);
+      return u.protocol === "https:" && u.hostname === "raw.githubusercontent.com" && !u.username && !u.password;
+    } catch {
+      return false;
+    }
+  };
+  async function putCache(cache, key, value) {
+    if (!cache) return;
+    try {
+      await cache.put(key, new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } }));
+      const keys = await cache.keys();
+      if (keys.length > MAX_CACHED) for (const k of keys.slice(0, 500)) await cache.delete(k);
+    } catch {
+    }
+  }
+  async function loadLyrics(url) {
+    if (typeof url !== "string" || url.length > 400 || !isLyricsAddress(url)) return null;
+    let cache = null;
+    try {
+      cache = await caches.open(CACHE);
+      const hit = await cache.match(url);
+      if (hit) {
+        const cached = await hit.json();
+        if (Array.isArray(cached) && cached.length) return { lines: cached, timestamps: [] };
+        if (cached && Array.isArray(cached.lines) && cached.lines.length) {
+          return { lines: cached.lines, timestamps: Array.isArray(cached.timestamps) ? cached.timestamps : [] };
+        }
+      }
+    } catch {
+      cache = null;
+    }
+    try {
+      const response = await fetch(url, { credentials: "omit", cache: "no-store", redirect: "follow" });
+      if (!response.ok) return null;
+      if (Number(response.headers.get("content-length")) > MAX_BYTES) return null;
+      const text = await response.text();
+      if (text.length > MAX_BYTES) return null;
+      const synced = lrcToSynced(text);
+      if (!synced.lines.length) return null;
+      await putCache(cache, url, synced);
+      return synced;
+    } catch {
+      return null;
+    }
+  }
+  async function fetchText(queryUrl, headers = {}, timeoutMs = PROVIDER_TIMEOUT_MS) {
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : 0;
+    try {
+      const response = await fetch(queryUrl, {
+        credentials: "omit",
+        cache: "no-store",
+        redirect: "follow",
+        headers,
+        ...ctrl ? { signal: ctrl.signal } : {}
+      });
+      if (!response.ok) return { ok: false, status: `http:${response.status}`, text: "" };
+      if (Number(response.headers.get("content-length")) > MAX_BYTES) return { ok: false, status: "too-big", text: "" };
+      const text = await response.text();
+      if (text.length > MAX_BYTES) return { ok: false, status: "too-big", text: "" };
+      return { ok: true, status: "ok", text };
+    } catch (err) {
+      return { ok: false, status: err && err.name === "AbortError" ? "timeout" : "err", text: "" };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  async function fetchJson(queryUrl, headers = {}) {
+    const res = await fetchText(queryUrl, { accept: "application/json", ...headers });
+    if (!res.ok) return { ok: false, status: res.status, data: null };
+    try {
+      return { ok: true, status: "ok", data: JSON.parse(res.text.replace(/^\uFEFF/, "")) };
+    } catch {
+      return { ok: false, status: "bad-json", data: null };
+    }
+  }
+  async function searchLrclib(cleanTitle, cleanArtist, primaryArtist, dur) {
+    const r1 = await fetchJson(`https://lrclib.net/api/search?track_name=${encodeURIComponent(cleanTitle)}&artist_name=${encodeURIComponent(primaryArtist)}`);
+    if (r1.ok && Array.isArray(r1.data)) {
+      const hit = pickLrclibSynced(r1.data, cleanTitle, cleanArtist, dur);
+      if (hit && hit.lines.length) return { name: "lrclib", source: "lrclib", status: "ok", lines: hit.lines, timestamps: hit.timestamps };
+    }
+    const r2 = await fetchJson(`https://lrclib.net/api/search?q=${encodeURIComponent(`${primaryArtist} ${cleanTitle}`)}`);
+    if (r2.ok && Array.isArray(r2.data)) {
+      const hit = pickLrclibSynced(r2.data, cleanTitle, cleanArtist, dur);
+      if (hit && hit.lines.length) return { name: "lrclib", source: "lrclib", status: "ok", lines: hit.lines, timestamps: hit.timestamps };
+      return { name: "lrclib", source: "lrclib", status: r1.ok ? "miss" : r1.status, lines: null, timestamps: [] };
+    }
+    return { name: "lrclib", source: "lrclib", status: r1.ok ? "miss" : r2.status || r1.status, lines: null, timestamps: [] };
+  }
+  async function searchLrcRed(cleanTitle, cleanArtist, primaryArtist, dur) {
+    const headers = { "X-Client-ID": LRC_RED_CLIENT };
+    let lastStatus = "miss";
+    let hit = null;
+    for (const q of [`${primaryArtist} ${cleanTitle}`, cleanTitle]) {
+      const res = await fetchJson(`https://lrc.red/search.json?q=${encodeURIComponent(q)}`, headers);
+      if (!res.ok) {
+        lastStatus = res.status;
+        if (res.status === "timeout") break;
+        continue;
+      }
+      const hits = Array.isArray(res.data?.hits) ? res.data.hits : [];
+      hit = pickLrcRed(hits, cleanTitle, cleanArtist, dur);
+      if (hit) break;
+    }
+    if (!hit) return { name: "lrc.red", source: "lrc.red", status: lastStatus, lines: null, timestamps: [] };
+    const lrc = await fetchText(`https://lrc.red/s/${hit.isrc}.lrc`, headers);
+    if (lrc.ok) {
+      const synced = lrcToSynced(lrc.text);
+      if (synced.lines.length) return { name: "lrc.red", source: "lrc.red", status: "ok", lines: synced.lines, timestamps: synced.timestamps };
+    }
+    const ttml = await fetchText(`https://lrc.red/s/${hit.isrc}.ttml`, headers);
+    if (ttml.ok) {
+      const synced = ttmlToSynced(ttml.text);
+      if (synced.lines.length) return { name: "lrc.red", source: "lrc.red", status: "ok", lines: synced.lines, timestamps: synced.timestamps };
+    }
+    return { name: "lrc.red", source: "lrc.red", status: ttml.ok || lrc.ok ? "empty" : ttml.status || lrc.status, lines: null, timestamps: [] };
+  }
+  function firstWithLines(promises) {
+    return new Promise((resolve) => {
+      let pending = promises.length;
+      let settled = false;
+      const results = new Array(promises.length);
+      promises.forEach((p, i) => {
+        Promise.resolve(p).then((res) => {
+          results[i] = res;
+          if (!settled && res && Array.isArray(res.lines) && res.lines.length) {
+            settled = true;
+            resolve({ winner: res, results });
+            return;
+          }
+          if (--pending === 0 && !settled) {
+            settled = true;
+            resolve({ winner: null, results });
+          }
+        }).catch(() => {
+          results[i] = { name: i === 0 ? "lrclib" : "lrc.red", status: "err", lines: null, timestamps: [] };
+          if (--pending === 0 && !settled) {
+            settled = true;
+            resolve({ winner: null, results });
+          }
+        });
+      });
+    });
+  }
+  async function searchLyrics({ title, artist, duration = 0 } = {}) {
+    if (typeof title !== "string" || typeof artist !== "string") return { lines: null, timestamps: [], source: "", trace: "bad-query" };
+    const cleanTitle = title.trim().slice(0, 200);
+    const cleanArtist = artist.trim().slice(0, 200);
+    if (!cleanTitle || !cleanArtist) return { lines: null, timestamps: [], source: "", trace: "empty-query" };
+    const normKey = `${normArtist(cleanArtist)}\0${normTitle(cleanTitle)}`;
+    const missAt = lyricsMisses.get(normKey);
+    if (missAt && Date.now() - missAt < MISS_TTL_MS) return { lines: null, timestamps: [], source: "", trace: "cached-miss" };
+    const cacheKey = `https://lrclib.net/__cache/${encodeURIComponent(normArtist(cleanArtist))}/${encodeURIComponent(normTitle(cleanTitle))}`;
+    let cache = null;
+    try {
+      cache = await caches.open(CACHE);
+      const hit = await cache.match(cacheKey);
+      if (hit) {
+        const cached = await hit.json();
+        if (Array.isArray(cached) && cached.length) return { lines: cached, timestamps: [], source: "lrclib", trace: "cache:lrclib" };
+        if (cached && Array.isArray(cached.lines) && cached.lines.length) {
+          const src = typeof cached.source === "string" ? cached.source : "";
+          const ts = Array.isArray(cached.timestamps) ? cached.timestamps : [];
+          return { lines: cached.lines, timestamps: ts, source: src, trace: `cache:${src || "hit"}${ts.length >= 2 ? ":sync" : ""}` };
+        }
+      }
+    } catch {
+      cache = null;
+    }
+    const primaryArtist = cleanArtist.split(/\s*(?:,|&|feat\.?|ft\.?)\s*/i)[0].trim() || cleanArtist;
+    const dur = Number(duration) || 0;
+    const { winner, results } = await firstWithLines([
+      searchLrclib(cleanTitle, cleanArtist, primaryArtist, dur),
+      searchLrcRed(cleanTitle, cleanArtist, primaryArtist, dur)
+    ]);
+    if (winner) {
+      const ts = Array.isArray(winner.timestamps) ? winner.timestamps : [];
+      await putCache(cache, cacheKey, { lines: winner.lines, timestamps: ts, source: winner.source });
+      return { lines: winner.lines, timestamps: ts, source: winner.source, trace: `${winner.source}:ok${ts.length >= 2 ? ":sync" : ""}` };
+    }
+    const trace = results.map((r) => `${r?.name || "?"}:${r?.status || "err"}`).join(", ");
+    const allCleanMiss = results.length > 0 && results.every((r) => r && r.status === "miss");
+    if (allCleanMiss) {
+      if (lyricsMisses.size > 1e3) lyricsMisses.clear();
+      lyricsMisses.set(normKey, Date.now());
+    }
+    return { lines: null, timestamps: [], source: "", trace };
   }
 
   // src/core/zip.js
@@ -510,8 +1026,10 @@
       const extraLen = u16(view, at + 30);
       const commentLen = u16(view, at + 32);
       const local = u32(view, at + 42);
-      const name = new TextDecoder("utf-8").decode(bytes.subarray(at + 46, at + 46 + nameLen));
+      const rawName = new TextDecoder("utf-8").decode(bytes.subarray(at + 46, at + 46 + nameLen));
       at += 46 + nameLen + extraLen + commentLen;
+      if (rawName.startsWith("\\\\") || /^[A-Za-z]:/.test(rawName)) throw new Error(`\u041D\u0435\u0434\u043E\u043F\u0443\u0441\u0442\u0438\u043C\u044B\u0439 \u043F\u0443\u0442\u044C \u0432 \u0430\u0440\u0445\u0438\u0432\u0435: ${rawName.slice(0, 60)}`);
+      const name = rawName.replace(/\\/g, "/");
       if (name.endsWith("/")) continue;
       if (!safePath(name)) throw new Error(`\u041D\u0435\u0434\u043E\u043F\u0443\u0441\u0442\u0438\u043C\u044B\u0439 \u043F\u0443\u0442\u044C \u0432 \u0430\u0440\u0445\u0438\u0432\u0435: ${name.slice(0, 60)}`);
       if (flags & 1) throw new Error("\u0410\u0440\u0445\u0438\u0432 \u0437\u0430\u0448\u0438\u0444\u0440\u043E\u0432\u0430\u043D");
@@ -577,8 +1095,52 @@
   var UPDATE_REPO = "vampirelol1/F_ckCencorVK";
   var UPDATE_BRANCH = "main";
   var PACKAGE_DIR = "extension";
+  var ZIP_FILE = "F_ckCencorVK.zip";
+  var LEGACY_ZIP_FILE = "extension.zip";
   var rawUrl = (path, repo = UPDATE_REPO, branch = UPDATE_BRANCH) => `https://raw.githubusercontent.com/${repo}/${branch}/${path}`;
   var archiveUrl = (repo = UPDATE_REPO, branch = UPDATE_BRANCH) => `https://github.com/${repo}/archive/refs/heads/${branch}.zip`;
+  var packageZipUrl = (repo = UPDATE_REPO, branch = UPDATE_BRANCH) => rawUrl(ZIP_FILE, repo, branch);
+  var latestReleaseApiUrl = (repo = UPDATE_REPO) => `https://api.github.com/repos/${repo}/releases/latest`;
+  var latestReleaseZipUrl = (repo = UPDATE_REPO, file = ZIP_FILE) => `https://github.com/${repo}/releases/latest/download/${file}`;
+  function releaseVersion(release) {
+    const raw = String(release?.tag_name || release?.name || "").trim();
+    const match = raw.match(/(\d+(?:\.\d+){1,3})/);
+    return match ? match[1] : "";
+  }
+  var VK_RELEASE_ZIP_RE = /^f_?ckcen[cs]or.*vk.*\.zip$/i;
+  function pickReleaseAsset(release) {
+    const assets = Array.isArray(release?.assets) ? release.assets : [];
+    const zips = assets.filter(
+      (a) => a && typeof a.name === "string" && /\.zip$/i.test(a.name) && typeof a.browser_download_url === "string" && /^https:\/\//i.test(a.browser_download_url)
+    );
+    if (!zips.length) return null;
+    const targetLower = ZIP_FILE.toLowerCase();
+    const legacyLower = LEGACY_ZIP_FILE.toLowerCase();
+    const chosen = zips.find((a) => a.name.toLowerCase() === targetLower) || zips.find((a) => VK_RELEASE_ZIP_RE.test(a.name)) || zips.find((a) => a.name.toLowerCase() === legacyLower) || (zips.length === 1 ? zips[0] : null);
+    if (!chosen) return null;
+    return { name: chosen.name, url: chosen.browser_download_url, size: Number(chosen.size) || 0 };
+  }
+  function parseReleaseBody(body, version, publishedAt = "") {
+    if (typeof body !== "string" || !body.trim()) return [];
+    const rawLines = body.split(/\r?\n/);
+    const bullets = [];
+    const fallbackLines = [];
+    for (const raw of rawLines) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const bullet = trimmed.match(/^[-*]\s+(.+)$/);
+      if (bullet) {
+        if (bullets.length < 30) bullets.push(bullet[1].trim().slice(0, 300));
+        continue;
+      }
+      const cleaned = trimmed.replace(/^#+\s+/, "").trim();
+      if (cleaned && fallbackLines.length < 30) fallbackLines.push(cleaned.slice(0, 300));
+    }
+    const lines = bullets.length ? bullets : fallbackLines;
+    if (!lines.length) return [];
+    const date = typeof publishedAt === "string" ? publishedAt.slice(0, 10) : "";
+    return [{ version: String(version || "").trim(), date, lines }];
+  }
   function compareVersions2(a, b) {
     const parse = (v) => typeof v === "string" && /^\d+(?:\.\d+){0,3}$/.test(v.trim()) ? v.trim().split(".").map(Number) : [0];
     const x = parse(a);
@@ -606,16 +1168,28 @@
     return sections.filter((s) => compareVersions2(s.version, current) > 0 && compareVersions2(s.version, latest) <= 0).sort((a, b) => compareVersions2(b.version, a.version)).slice(0, 12);
   }
   var REQUIRED = ["manifest.json", "background.js", "content.js", "inject.js", "popup.html", "popup.js"];
-  function pickPackage(entries, current) {
-    const prefixes = /* @__PURE__ */ new Set();
+  function pickPackage(entries, current, { allowOlder = false } = {}) {
+    const manifests = [];
     for (const path of entries.keys()) {
-      const m = path.match(new RegExp(`^([^/]+)/${PACKAGE_DIR}/manifest\\.json$`));
-      if (m) prefixes.add(m[1]);
+      if (path === "manifest.json" || path.endsWith("/manifest.json")) manifests.push(path);
     }
-    if (prefixes.size !== 1) throw new Error(`\u0412 \u0430\u0440\u0445\u0438\u0432\u0435 \u043D\u0435\u0442 \u043F\u0430\u043F\u043A\u0438 \xAB${PACKAGE_DIR}\xBB \u0441 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0435\u043C`);
-    const root = `${[...prefixes][0]}/${PACKAGE_DIR}/`;
+    if (!manifests.length) throw new Error("\u0412 \u0430\u0440\u0445\u0438\u0432\u0435 \u043D\u0435\u0442 manifest.json \u0441 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0435\u043C");
+    let chosen = "";
+    if (manifests.length === 1) {
+      chosen = manifests[0];
+    } else {
+      const pkgMatches = manifests.filter((p) => p === `${PACKAGE_DIR}/manifest.json` || p.endsWith(`/${PACKAGE_DIR}/manifest.json`));
+      if (pkgMatches.length === 1) chosen = pkgMatches[0];
+      else throw new Error(`\u0412 \u0430\u0440\u0445\u0438\u0432\u0435 \u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E manifest.json \u0438 \u043D\u0435\u0442 \u043E\u0434\u043D\u043E\u0437\u043D\u0430\u0447\u043D\u043E\u0439 \u043F\u0430\u043F\u043A\u0438 \xAB${PACKAGE_DIR}\xBB`);
+    }
+    const root = chosen.slice(0, -"manifest.json".length);
     const files = [];
-    for (const [path, bytes] of entries) if (path.startsWith(root)) files.push({ path: path.slice(root.length), bytes });
+    for (const [path, bytes] of entries) {
+      if (!path.startsWith(root)) continue;
+      const rel = path.slice(root.length);
+      if (!rel || rel === "CHANGELOG.md") continue;
+      files.push({ path: rel, bytes });
+    }
     for (const need of REQUIRED) if (!files.some((f) => f.path === need)) throw new Error(`\u0412 \u043F\u0430\u043A\u0435\u0442\u0435 \u043D\u0435 \u0445\u0432\u0430\u0442\u0430\u0435\u0442 \u0444\u0430\u0439\u043B\u0430 ${need}`);
     let manifest;
     try {
@@ -625,8 +1199,13 @@
     }
     if (manifest.manifest_version !== 3 || typeof manifest.version !== "string") throw new Error("\u042D\u0442\u043E \u043D\u0435 \u043F\u0430\u043A\u0435\u0442 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044F");
     if (current?.name && manifest.name !== current.name) throw new Error("\u041F\u0430\u043A\u0435\u0442 \u043E\u0442 \u0434\u0440\u0443\u0433\u043E\u0433\u043E \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044F");
-    if (current?.version && compareVersions2(manifest.version, current.version) <= 0) throw new Error(`\u0412 \u043F\u0430\u043A\u0435\u0442\u0435 \u0432\u0435\u0440\u0441\u0438\u044F ${manifest.version}, \u043E\u043D\u0430 \u043D\u0435 \u043D\u043E\u0432\u0435\u0435 \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043D\u043E\u0439`);
-    return { version: manifest.version, files };
+    if (!allowOlder && current?.version && compareVersions2(manifest.version, current.version) <= 0) {
+      throw new Error(`\u0412 \u043F\u0430\u043A\u0435\u0442\u0435 \u0432\u0435\u0440\u0441\u0438\u044F ${manifest.version}, \u043E\u043D\u0430 \u043D\u0435 \u043D\u043E\u0432\u0435\u0435 \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043D\u043E\u0439`);
+    }
+    const parent = root ? root.replace(/[^/]+\/$/, "") : "";
+    const changelogEntry = entries.get(`${root}CHANGELOG.md`) || entries.get(`${parent}CHANGELOG.md`) || entries.get("CHANGELOG.md");
+    const changelog = changelogEntry ? new TextDecoder("utf-8").decode(changelogEntry) : "";
+    return { version: manifest.version, files, changelog };
   }
 
   // src/core/updatestore.js
@@ -665,12 +1244,35 @@
   // src/background/selfupdate.js
   var UPDATE_ALARM = "fckcensor-vk-selfupdate";
   var MAX_TEXT = 2e5;
+  var MAX_ZIP = 20 * 1024 * 1024;
   async function sources() {
     if (false) {
       const { selfupdate_base: base } = await chrome.storage.local.get("selfupdate_base");
-      if (typeof base === "string" && base) return { raw: (path) => `${base}/${path}`, zip: `${base}/archive.zip` };
+      if (typeof base === "string" && base) {
+        return {
+          raw: (path) => `${base}/${path}`,
+          zip: `${base}/archive.zip`,
+          releaseApi: `${base}/releases-latest.json`,
+          releaseZip: `${base}/${ZIP_FILE}`,
+          packageZip: `${base}/${ZIP_FILE}`,
+          legacyZip: `${base}/${LEGACY_ZIP_FILE}`
+        };
+      }
     }
-    return { raw: (path) => rawUrl(path), zip: archiveUrl() };
+    return {
+      raw: (path) => rawUrl(path),
+      zip: archiveUrl(),
+      releaseApi: latestReleaseApiUrl(),
+      releaseZip: latestReleaseZipUrl(),
+      packageZip: packageZipUrl(),
+      legacyZip: rawUrl(LEGACY_ZIP_FILE)
+    };
+  }
+  async function fetchConditional(url, { limit, etag = "", headers: extraHeaders = {} }) {
+    const headers = { ...extraHeaders, ...etag ? { "If-None-Match": etag } : {} };
+    const response = await fetch(url, { headers, cache: "no-store", credentials: "omit", redirect: "follow" });
+    if (response.status === 200 && Number(response.headers.get("content-length")) > limit) throw new Error("\u041E\u0442\u0432\u0435\u0442 \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
+    return { status: response.status, etag: response.headers.get("etag") || "", response };
   }
   async function fetchChecked(url, { limit }) {
     const response = await fetch(url, { cache: "no-store", credentials: "omit", redirect: "follow" });
@@ -678,6 +1280,7 @@
     if (Number(response.headers.get("content-length")) > limit) throw new Error("\u041E\u0442\u0432\u0435\u0442 \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
     return response;
   }
+  var repoFileUrl = async (path) => (await sources()).raw(path);
   var getMeta = async () => (await chrome.storage.local.get("selfupdate_meta")).selfupdate_meta || {};
   var setMeta2 = async (patch) => chrome.storage.local.set({ selfupdate_meta: { ...await getMeta(), ...patch } });
   async function showBadge(on) {
@@ -726,17 +1329,124 @@
     if (false) return;
     setTimeout(() => chrome.runtime.reload(), 300);
   }
+  async function handleNotModified(prev, current, auto) {
+    const latest = typeof prev.latest === "string" && prev.latest ? prev.latest : current.version;
+    if (compareVersions2(latest, current.version) <= 0) {
+      await clearStaged();
+      await setMeta2({ checkedAt: Date.now(), latest, available: false, staged: false, notes: [], error: "" });
+      await showBadge(false);
+      return { ok: true, available: false, latest };
+    }
+    const staged = await getStaged();
+    if (staged && compareVersions2(staged.version, current.version) > 0) {
+      await setMeta2({ checkedAt: Date.now(), latest: staged.version, available: true, staged: true, error: "" });
+      await showBadge(true);
+      if (auto) {
+        const done = await applyStaged({ ask: false });
+        if (done.ok) return { ok: true, installed: done.version };
+      }
+      return { ok: true, available: true, latest: staged.version, staged: true };
+    }
+    return null;
+  }
+  async function installZipResult(buffer, { current, auto, src, releaseBody = null, metaExtra = {} }) {
+    const entries = await readZip(buffer);
+    const pkg = pickPackage(entries, current, { allowOlder: true });
+    if (compareVersions2(pkg.version, current.version) <= 0) {
+      await clearStaged();
+      await setMeta2({ checkedAt: Date.now(), latest: pkg.version, available: false, staged: false, notes: [], error: "", ...metaExtra });
+      await showBadge(false);
+      return { ok: true, available: false, latest: pkg.version };
+    }
+    let notes = pkg.changelog ? parseChangelog(pkg.changelog.slice(0, MAX_TEXT), current.version, pkg.version) : [];
+    if (!notes.length && releaseBody?.text) {
+      notes = parseReleaseBody(releaseBody.text, pkg.version, releaseBody.publishedAt);
+    }
+    if (!notes.length) {
+      try {
+        const log = await fetchChecked(src.raw("CHANGELOG.md"), { limit: MAX_TEXT });
+        notes = parseChangelog((await log.text()).slice(0, MAX_TEXT), current.version, pkg.version);
+      } catch {
+      }
+    }
+    await putStaged({ version: pkg.version, files: pkg.files });
+    await setMeta2({ checkedAt: Date.now(), latest: pkg.version, available: true, staged: true, notes, error: "", ...metaExtra });
+    await showBadge(true);
+    if (auto) {
+      const done = await applyStaged({ ask: false });
+      if (done.ok) return { ok: true, installed: done.version };
+    }
+    return { ok: true, available: true, latest: pkg.version, staged: true };
+  }
+  async function tryZipSource(url, mode, { prev, current, auto, src }) {
+    const useEtag = prev.sourceMode === mode && prev.zipEtag && !(prev.available && !prev.staged) ? prev.zipEtag : "";
+    let zipRes = await fetchConditional(url, { limit: MAX_ZIP, etag: useEtag });
+    if (zipRes.status === 304) {
+      const cached = await handleNotModified(prev, current, auto);
+      if (cached) return cached;
+      zipRes = await fetchConditional(url, { limit: MAX_ZIP });
+    }
+    if (zipRes.status === 200) {
+      return installZipResult(await zipRes.response.arrayBuffer(), {
+        current,
+        auto,
+        src,
+        metaExtra: { sourceMode: mode, zipEtag: zipRes.etag }
+      });
+    }
+    if (zipRes.status === 404) return null;
+    throw new Error(`GitHub \u043E\u0442\u0432\u0435\u0442\u0438\u043B ${zipRes.status}`);
+  }
   async function checkForUpdate({ auto = false } = {}) {
     const current = chrome.runtime.getManifest();
     try {
       const src = await sources();
+      const prev = await getMeta();
+      const apiHeaders = { Accept: "application/vnd.github+json" };
+      const useRelEtag = prev.sourceMode === "release" && prev.releaseEtag && !(prev.available && !prev.staged) ? prev.releaseEtag : "";
+      let relRes = await fetchConditional(src.releaseApi, { limit: MAX_TEXT, etag: useRelEtag, headers: apiHeaders });
+      if (relRes.status === 304) {
+        const cached = await handleNotModified(prev, current, auto);
+        if (cached) return cached;
+        relRes = await fetchConditional(src.releaseApi, { limit: MAX_TEXT, headers: apiHeaders });
+      }
+      if (relRes.status === 200) {
+        const release = JSON.parse((await relRes.response.text()).slice(0, MAX_TEXT));
+        const asset = pickReleaseAsset(release);
+        if (asset) {
+          const tagVer = releaseVersion(release);
+          if (tagVer && compareVersions2(tagVer, current.version) <= 0) {
+            await clearStaged();
+            await setMeta2({ checkedAt: Date.now(), latest: tagVer, available: false, staged: false, notes: [], error: "", sourceMode: "release", releaseEtag: relRes.etag });
+            await showBadge(false);
+            return { ok: true, available: false, latest: tagVer };
+          }
+          const dl = await fetchChecked(asset.url, { limit: MAX_ZIP });
+          return installZipResult(await dl.arrayBuffer(), {
+            current,
+            auto,
+            src,
+            releaseBody: { text: release.body, publishedAt: release.published_at },
+            metaExtra: { sourceMode: "release", releaseEtag: relRes.etag }
+          });
+        }
+      } else if (relRes.status === 403 || relRes.status === 429) {
+        const direct = await tryZipSource(src.releaseZip, "release-zip", { prev, current, auto, src });
+        if (direct) return direct;
+      } else if (relRes.status !== 404) {
+        throw new Error(`GitHub \u043E\u0442\u0432\u0435\u0442\u0438\u043B ${relRes.status}`);
+      }
+      const rootZip = await tryZipSource(src.packageZip, "zip", { prev, current, auto, src });
+      if (rootZip) return rootZip;
+      const legacyZip = await tryZipSource(src.legacyZip, "legacy-zip", { prev, current, auto, src });
+      if (legacyZip) return legacyZip;
       const response = await fetchChecked(src.raw("extension/manifest.json"), { limit: MAX_TEXT });
       const remote = JSON.parse((await response.text()).slice(0, MAX_TEXT));
       const latest = typeof remote.version === "string" ? remote.version : "";
       if (!latest) throw new Error("\u0412 \u0440\u0435\u043F\u043E\u0437\u0438\u0442\u043E\u0440\u0438\u0438 \u043D\u0435\u0442 \u0432\u0435\u0440\u0441\u0438\u0438 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044F");
       if (compareVersions2(latest, current.version) <= 0) {
         await clearStaged();
-        await setMeta2({ checkedAt: Date.now(), latest, available: false, notes: [], error: "" });
+        await setMeta2({ checkedAt: Date.now(), latest, available: false, notes: [], error: "", sourceMode: "manifest" });
         await showBadge(false);
         return { ok: true, available: false, latest };
       }
@@ -746,7 +1456,7 @@
         notes = parseChangelog((await log.text()).slice(0, MAX_TEXT), current.version, latest);
       } catch {
       }
-      await setMeta2({ checkedAt: Date.now(), latest, available: true, notes, error: "", staged: false });
+      await setMeta2({ checkedAt: Date.now(), latest, available: true, notes, error: "", staged: false, sourceMode: "manifest" });
       await showBadge(true);
       const pkg = await stage(latest, current);
       await setMeta2({ staged: true, latest: pkg.version });
@@ -764,7 +1474,7 @@
 
   // src/background/index.js
   var ALARM = "fckcensor-vk-refresh";
-  var MAX_BYTES = 32 * 1024 * 1024;
+  var MAX_BYTES2 = 32 * 1024 * 1024;
   async function getSettings() {
     const { settings } = await chrome.storage.local.get("settings");
     return normalizeSettings(settings);
@@ -773,7 +1483,7 @@
     const { remote_meta } = await chrome.storage.local.get("remote_meta");
     return remote_meta || {};
   }
-  var clearList = () => chrome.storage.local.set({ remote_entries: [], remote_meta: {}, yandex_candidates: [], remote_names: [], yandex_meta: {} });
+  var clearList = () => chrome.storage.local.set({ remote_entries: [], native_entries: [], remote_meta: {}, yandex_candidates: [], remote_names: [], yandex_meta: {} });
   var setMeta3 = (patch) => getMeta2().then((meta) => chrome.storage.local.set({ remote_meta: { ...meta, ...patch } }));
   async function autoResolveNames() {
     try {
@@ -783,7 +1493,46 @@
     } catch {
     }
   }
-  async function refreshList({ force = false } = {}) {
+  var EXTRA_PATH = "list/extra.json";
+  async function publishRemote() {
+    const { remote_meta: meta, extra_entries: extra } = await chrome.storage.local.get(["remote_meta", "extra_entries"]);
+    const extras = Array.isArray(extra) ? extra : [];
+    if (!meta || meta.kind === "yandex" || !meta.kind) {
+      await chrome.storage.local.set({ remote_entries: extras });
+    } else {
+      const { native_entries: own } = await chrome.storage.local.get("native_entries");
+      await chrome.storage.local.set({ remote_entries: [...Array.isArray(own) ? own : [], ...extras] });
+    }
+  }
+  async function refreshExtras({ force = false } = {}) {
+    try {
+      const { extra_meta: old = {} } = await chrome.storage.local.get("extra_meta");
+      const headers = force || !old.etag ? {} : { "If-None-Match": old.etag };
+      const response = await fetch(await repoFileUrl(EXTRA_PATH), { headers, cache: "no-store", credentials: "omit", redirect: "follow" });
+      if (response.status === 304) return await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: "" } });
+      if (response.status === 404) {
+        await chrome.storage.local.set({ extra_entries: [], extra_meta: { checkedAt: Date.now(), count: 0, error: "" } });
+      } else {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (Number(response.headers.get("content-length")) > MAX_BYTES2) throw new Error("\u0424\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
+        const text = await response.text();
+        if (text.length > MAX_BYTES2) throw new Error("\u0424\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
+        const { entries } = compileList(JSON.parse(text), { extVersion: chrome.runtime.getManifest().version });
+        await chrome.storage.local.set({ extra_entries: [...entries], extra_meta: { etag: response.headers.get("etag") || "", checkedAt: Date.now(), count: entries.size, error: "" } });
+      }
+    } catch (error) {
+      const { extra_meta: old = {} } = await chrome.storage.local.get("extra_meta");
+      await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: String(error && error.message || error) } });
+    } finally {
+      await publishRemote();
+    }
+  }
+  async function refreshList(options = {}) {
+    const result = await refreshMain(options);
+    await refreshExtras(options);
+    return result;
+  }
+  async function refreshMain({ force = false } = {}) {
     const settings = await getSettings();
     const meta = await getMeta2();
     if (!settings.listUrl) {
@@ -803,9 +1552,9 @@
         return { ok: true, unchanged: true };
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      if (Number(response.headers.get("content-length")) > MAX_BYTES) throw new Error("\u0421\u043F\u0438\u0441\u043E\u043A \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
+      if (Number(response.headers.get("content-length")) > MAX_BYTES2) throw new Error("\u0421\u043F\u0438\u0441\u043E\u043A \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
       const text = await response.text();
-      if (text.length > MAX_BYTES) throw new Error("\u0421\u043F\u0438\u0441\u043E\u043A \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
+      if (text.length > MAX_BYTES2) throw new Error("\u0421\u043F\u0438\u0441\u043E\u043A \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
       let json;
       try {
         json = JSON.parse(text);
@@ -815,13 +1564,13 @@
       const common = { url: settings.listUrl, etag: response.headers.get("etag") || "", fetchedAt: Date.now(), checkedAt: Date.now(), error: "" };
       if (isYandexList(json)) {
         const { candidates, stats: stats2 } = compileYandexList(json);
-        await chrome.storage.local.set({ remote_entries: [], yandex_candidates: candidates, remote_meta: { ...common, kind: "yandex", count: candidates.length, stats: stats2 } });
+        await chrome.storage.local.set({ remote_entries: [], native_entries: [], yandex_candidates: candidates, remote_meta: { ...common, kind: "yandex", count: candidates.length, stats: stats2 } });
         const names = await rebuildNames();
         if (!force) autoResolveNames();
         return { ok: true, kind: "yandex", count: candidates.length, stats: stats2, ...names };
       }
       const { entries, stats } = compileList(json, { extVersion: chrome.runtime.getManifest().version });
-      await chrome.storage.local.set({ remote_entries: [...entries], yandex_candidates: [], remote_names: [], remote_meta: { ...common, kind: "native", count: entries.size, stats } });
+      await chrome.storage.local.set({ remote_entries: [...entries], native_entries: [...entries], yandex_candidates: [], remote_names: [], remote_meta: { ...common, kind: "native", count: entries.size, stats } });
       return { ok: true, count: entries.size, stats };
     } catch (error) {
       const message = String(error && error.message || error);
@@ -867,6 +1616,23 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === "fck:resolve-names") {
       resolveNames().then(sendResponse);
+      return true;
+    }
+    if (message?.type === "fck:lyrics") {
+      const resolve = async () => {
+        if (typeof message.url === "string" && message.url) {
+          const res = await loadLyrics(message.url);
+          if (res && Array.isArray(res.lines) && res.lines.length) {
+            const ts = Array.isArray(res.timestamps) ? res.timestamps : [];
+            return { lines: res.lines, timestamps: ts, source: "list", trace: `list:ok${ts.length >= 2 ? ":sync" : ""}` };
+          }
+        }
+        if (typeof message.title === "string" && message.title && typeof message.artist === "string" && message.artist) {
+          return await searchLyrics({ title: message.title, artist: message.artist, duration: message.duration });
+        }
+        return { lines: null, timestamps: [], source: "", trace: message.url ? "list:miss" : "no-meta" };
+      };
+      resolve().then(sendResponse);
       return true;
     }
     if (message?.type === "fck:selfupdate-check") {

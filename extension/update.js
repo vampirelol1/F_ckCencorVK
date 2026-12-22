@@ -92,6 +92,7 @@
   }
 
   // src/background/selfupdate.js
+  var MAX_ZIP = 20 * 1024 * 1024;
   var getMeta = async () => (await chrome.storage.local.get("selfupdate_meta")).selfupdate_meta || {};
   var setMeta = async (patch) => chrome.storage.local.set({ selfupdate_meta: { ...await getMeta(), ...patch } });
   async function showBadge(on) {

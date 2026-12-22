@@ -16,7 +16,7 @@ if (build.status !== 0) {
     console.error(build.stdout, build.stderr)
     process.exit(1)
 }
-for (const name of ['src', 'scripts', 'icons', 'manifest.json', 'package.json', 'package-lock.json', 'README.md', 'CHANGELOG.md', '.gitignore']) {
+for (const name of ['src', 'scripts', 'icons', 'list', 'manifest.json', 'package.json', 'package-lock.json', 'README.md', 'CHANGELOG.md', '.gitignore']) {
     await cp(join(root, name), join(out, name), { recursive: true })
 }
 console.log(`repository folder: ${out}`)

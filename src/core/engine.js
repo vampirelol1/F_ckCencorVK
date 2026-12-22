@@ -1,35 +1,68 @@
 // Page-side engine: applies the (already merged, already escaped) patches to responses.
 // Pure logic, no `window`, so it can be unit-tested in Node. The XHR/fetch plumbing lives in hooks.js.
 
-import { DEFAULT_INDEX, isAudioItem, itemKey, objectKey, patchItem, patchObject, playlistSlots } from './audio-item.js'
-import { completeGetById, insertIntoArtistList, insertIntoCatalog } from './insert.js'
+import { marked } from './mark.js'
+import { DEFAULT_INDEX, isAudioItem, itemKey, looksRestricted, objectKey, patchItem, patchObject, playlistSlots, setObjectCover } from './audio-item.js'
+import { SYNTH_OWNER, insertIntoArtistList, insertIntoCatalog } from './insert.js'
+import { createSeen, insertReleases, noteTrack } from './releases.js'
+import { batchRequests, completeSynthetic, flatParams } from './synthetic.js'
+import { createAlbumCovers } from './covers.js'
+import { applyLyrics, lyricsInText, paramShapes } from './lyrics.js'
 import { shape, transformText, walk, transformHtml } from './transform.js'
+
+const LYRICS_URL = /audio\.getLyrics/
 
 /**
  * @param {{enabled:boolean, patches:Map<string,object>, names?:{match:Function}|null, ix:object, jsonRe:RegExp, debug:boolean}} state mutable, owned by the caller
  * @param {{onSeen?:(key:string,title:string,artist:string)=>void, log?:(...a:any[])=>void}} [hooks]
  */
-export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObjectSeen, onInserted, onInsertNote, onMaskedAlbum, onArrayItem } = {}) {
+export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObjectSeen, onInserted, onInsertNote, onMaskedAlbum, onArrayItem, onTrack, onLyrics, onAnswer, onCover } = {}) {
     let found = 0
     let patched = 0
     const shapeLogged = new Set()
     let inserted = 0
     state.synth ??= new Map() // tracks added to artist lists, by key (see insert.js)
+    state.synthLists ??= new Map() // releases added to «Релизы», by key (see releases.js)
+    const vkSeen = createSeen()
+    const albumCovers = createAlbumCovers()
+    let template = null // a positional track of VK's, the pattern for added ones
+    const synthetic = (text, url, request) =>
+        state.enabled && request && (state.synth.size || state.synthLists.size)
+            ? completeSynthetic(text, url, request, { tracks: state.synth, lists: state.synthLists, template, ix: state.ix || undefined, onAnswer })
+            : null
 
     // Whole-answer changes: the list's tracks that VK does not have are added to an artist's track list.
     const rootHook = (value, url, request) => {
         if (!state.enabled || !state.insert || !state.names) return false
         const byList = /audio\.getAudiosByArtist/.test(url)
         const byCatalog = !byList && /catalog\.getAudioArtist/.test(url)
-        if (!byList && !byCatalog) return false
+        const bySection = !byList && !byCatalog && /catalog\.getSection/.test(url)
+        if (!byList && !byCatalog && !bySection) return false
+        const params = request?.params || {}
         const info = {}
-        const n = (byList ? insertIntoArtistList : insertIntoCatalog)(value, state.names, state.synth, request?.params || {}, info)
-        if (n) {
-            inserted += n
-            onInserted?.(n, url)
+        info.mark = state.mark === true
+        let n = 0
+        if (byList || byCatalog) {
+            n = (byList ? insertIntoArtistList : insertIntoCatalog)(value, state.names, state.synth, params, info)
+            if (n) {
+                inserted += n
+                onInserted?.(n, url)
+            }
+            onInsertNote?.(url, n ? `добавлено ${n}` : info.reason || '?')
         }
-        onInsertNote?.(url, n ? `добавлено ${n}` : info.reason || '?')
-        return n > 0
+        let cards = 0
+        if (byCatalog || bySection) {
+            const beforeLists = state.synthLists.size
+            const about = { params, mark: info.mark, minOwn: bySection ? 3 : 1 }
+            cards = insertReleases(value, state.names, vkSeen, state.synth, state.synthLists, about)
+            if (cards && onCover && state.synthLists.size > beforeLists) {
+                for (const { playlist } of state.synthLists.values()) {
+                    if (playlist?.photo?.photo_600) onCover(playlist.photo.photo_600)
+                }
+            }
+            if (cards || !/^(нет response|нет блоков с релизами)$/.test(about.reason)) onInsertNote?.(url, cards ? `добавлено карточек: ${cards}` : about.reason || '?', 'релизы')
+        }
+        return n + cards > 0
     }
 
     // A patch by id wins; a patch by name (lists of the original addon) only fills what the id patch does not define.
@@ -48,15 +81,29 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
         if (!key) return false
         found++
         onSeen?.(key, item[ix.title], item[ix.artist]) // original values, before patching
+        onTrack?.(key, item[ix.title], item[ix.artist], item[ix.duration])
+        if (item.length >= 20 && item[ix.url] && item[ix.owner] !== SYNTH_OWNER) {
+            const hasCover = typeof item[ix.covers] === 'string' && /^(?:https?:)?\/\//i.test(item[ix.covers])
+            if (!template || (!template[ix.covers] && hasCover)) template = JSON.parse(JSON.stringify(item))
+        }
+        if (item[ix.owner] !== SYNTH_OWNER) noteTrack(vkSeen, item[ix.title], item[ix.artist]) // an added one is not VK's
         if (!state.enabled) return false
-        const patch = lookup(key, item[ix.title], item[ix.artist], item[ix.duration])
+        let patch = lookup(key, item[ix.title], item[ix.artist], item[ix.duration])
         onArrayItem?.(item, ix, !!patch)
         if (!patch) return false
+        // the cover of VK's own album wins over the one the list brings
+        const album = albumCovers.forItem(item, ix)
+        if (album && !patch.covers) patch = { ...patch, coverIfMissing: album }
         const urlBefore = item[ix.url]
         const hls = patch.url ? playlistSlots(item, ix) : 0
         const changed = patchItem(item, patch, ix) > 0
         if (changed) {
+            if (onCover && typeof item[ix.covers] === 'string' && item[ix.covers]) {
+                const firstCover = item[ix.covers].split(',')[0].trim()
+                if (/^https?:\/\//i.test(firstCover)) onCover(firstCover)
+            }
             patched++
+            if (state.mark && patch.url && typeof item[ix.title] === 'string') item[ix.title] = marked(item[ix.title])
             onPatched?.(key, hls ? [...Object.keys(patch), `hls-слотов очищено ${hls}`] : Object.keys(patch), urlBefore, item[ix.url])
         }
         return changed
@@ -67,16 +114,37 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
         if (!key) return false
         found++
         onSeen?.(key, obj.title, obj.artist)
-        const patch = state.enabled ? lookup(key, obj.title, obj.artist, obj.duration) : null
+        onTrack?.(key, obj.title, obj.artist, obj.duration, obj.track_id)
+        if (obj.owner_id !== SYNTH_OWNER) noteTrack(vkSeen, obj.title, obj.artist)
+        else if (onCover && obj.thumb?.photo_600) onCover(obj.thumb.photo_600)
+        let patch = state.enabled ? lookup(key, obj.title, obj.artist, obj.duration) : null
+        // a greyed-out track has no picture of its own: the cover of VK's own album is the right one, whatever the list brings
+        const album = state.enabled && obj.owner_id !== SYNTH_OWNER ? albumCovers.forObject(obj) : ''
+        let covered = false
+        if (album && patch && !patch.covers) patch = { ...patch, coverIfMissing: album }
+        else if (album && !patch && looksRestricted(obj)) {
+            setObjectCover(obj, album)
+            covered = true
+            patched++
+        }
         onObjectSeen?.(obj, !!patch) // the original object, before it is changed (the probe caps its own work)
-        if (!patch) return false
+        // VK says "no lyrics" for a track the list has the lyrics of: the button for them must show up
+        let lyricsFlag = false
+        if (state.enabled && obj.has_lyrics === false && state.names && typeof state.names.lyricsFor === 'function' && state.names.lyricsFor(obj.title, obj.artist, obj.duration)) {
+            obj.has_lyrics = true
+            lyricsFlag = true
+            patched++
+        }
+        if (!patch) return lyricsFlag || covered
         const urlBefore = obj.url
         const changed = patchObject(obj, patch) > 0
         if (changed) {
+            if (obj.thumb?.photo_600) onCover?.(obj.thumb.photo_600)
             patched++
+            if (state.mark && patch.url) obj.title = marked(obj.title)
             onPatched?.(key, Object.keys(patch), urlBefore, obj.url)
         }
-        return changed
+        return changed || lyricsFlag
     }
 
     // Albums and playlists whose title VK masks with asterisks: the real title is known when the list has a track of that album.
@@ -93,7 +161,7 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
     }
 
     const report = (url, before, parsed) => {
-        if (!state.debug || !log) return
+        if (!state.verbose || !log) return
         const nowFound = found - before.found
         if (nowFound > 0) log(`${url}: audio items found=${nowFound}, patched=${patched - before.patched}`)
         else if (parsed !== undefined) {
@@ -105,16 +173,87 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
         }
     }
 
+    // The answer of audio.getLyrics: the real text instead of «*****» (or a text where VK has none), when the list has it.
+    const lyricsNote = (request, hit, lines, action, trace = '') => onLyrics?.({ params: paramShapes(request.params), known: hit.known, listed: !!hit.url, loaded: !!(lines && lines.length), action, trace })
+    const lyricsLines = request => {
+        const params = request.params || {}
+        const hit = state.lyrics.find(params)
+        const lines = hit.cacheKey || hit.url ? state.lyrics.linesFor(params) : undefined
+        const meta = typeof state.lyrics.metaFor === 'function' ? state.lyrics.metaFor(params) : null
+        const timestamps = Array.isArray(meta?.timestamps) ? meta.timestamps : []
+        return { hit, lines, timestamps, source: meta?.source || '', trace: meta?.trace || '' }
+    }
+    const batchLyrics = (value, url, request) => {
+        if (!/batch\.call/.test(url) || !value || !Array.isArray(value.responses)) return false
+        const requests = batchRequests(request.body)
+        if (!requests) return false
+        let changed = false
+        requests.forEach((one, i) => {
+            if (one.method !== 'audio.getLyrics') return
+            const at = value.responses.findIndex(r => r && one.id !== undefined && r.id === one.id)
+            const slot = value.responses[at === -1 ? i : at]
+            if (!slot || typeof slot !== 'object' || !slot.body || typeof slot.body !== 'object') return
+            const req = { params: flatParams(one) }
+            const { hit, lines, timestamps, source, trace } = lyricsLines(req)
+            if (!lines || !lines.length) {
+                lyricsNote(req, hit, lines, hit.url ? 'строки не получены' : hit.known ? 'текст не найден' : 'трек не опознан', trace)
+                return
+            }
+            const credits = source === 'lrc.red' ? 'lrc.red' : null
+            const action = applyLyrics(slot.body, { lines, timestamps }, credits)
+            lyricsNote(req, hit, lines, action || 'none', trace)
+            if (action === 'replaced' || action === 'added') {
+                if (typeof slot.status === 'number' && slot.status >= 400) slot.status = 200
+                changed = true
+            }
+        })
+        return changed
+    }
+    const lyricsText = (text, url, request) => {
+        if (!state.enabled || !state.lyrics || !request) return text
+        if (LYRICS_URL.test(url)) {
+            const { hit, lines, timestamps, source, trace } = lyricsLines(request)
+            if (!lines || !lines.length) {
+                lyricsNote(request, hit, lines, hit.url ? 'строки не получены' : hit.known ? 'текст не найден' : 'трек не опознан', trace)
+                return text
+            }
+            const done = lyricsInText(text, { lines, timestamps }, source === 'lrc.red' ? 'lrc.red' : null)
+            lyricsNote(request, hit, lines, done.action, trace)
+            return done.text ?? text
+        }
+        if (/batch\.call/.test(url) && request.body && String(request.body).includes('audio.getLyrics')) {
+            try {
+                const value = JSON.parse(text)
+                if (batchLyrics(value, url, request)) return JSON.stringify(value)
+            } catch {
+                /* leave untouched */
+            }
+        }
+        return text
+    }
+    const lyricsValue = (value, url, request) => {
+        if (!state.enabled || !state.lyrics || !request) return false
+        if (LYRICS_URL.test(url)) {
+            const { hit, lines, timestamps, source, trace } = lyricsLines(request)
+            if (!lines || !lines.length) {
+                lyricsNote(request, hit, lines, hit.url ? 'строки не получены' : hit.known ? 'текст не найден' : 'трек не опознан', trace)
+                return false
+            }
+            const action = applyLyrics(value, { lines, timestamps }, source === 'lrc.red' ? 'lrc.red' : null)
+            lyricsNote(request, hit, lines, action || 'none', trace)
+            return action === 'replaced' || action === 'added'
+        }
+        return batchLyrics(value, url, request)
+    }
+
     return {
         /** Transform a response body. Returns the same string when nothing changed. */
         text(text, url, request) {
             const before = { found, patched }
             let parsed
-            if (state.enabled && state.synth.size && /audio\.getById/.test(url) && request) {
-                // the player asks for an added track by id: VK cannot know it, so its answer is completed here
-                const done = completeGetById(text, request.params, state.synth)
-                if (done) text = done
-            }
+            // the player asks about an added track or release: VK cannot know it, so its answer is completed here
+            const done = synthetic(text, url, request)
+            if (done !== null) text = done
             const out = transformText(text, {
                 ix: state.ix,
                 jsonAllowed: state.jsonRe.test(url),
@@ -124,16 +263,18 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
                 onRoot: v => rootHook(v, url, request),
                 onParsed: v => {
                     parsed = v
+                    if (state.enabled) albumCovers.note(v, url, request)
                 },
             })
             report(url, before, parsed)
-            return out
+            return lyricsText(out, url, request)
         },
 
         /** Transform an already parsed value (XHR with responseType "json") in place. */
         json(value, url, request) {
             const before = { found, patched }
             const ix = state.ix || DEFAULT_INDEX
+            if (state.enabled) albumCovers.note(value, url, request)
             const changed = walk(value, {
                 ix,
                 onItem: applyItem,
@@ -141,9 +282,19 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
                 onMasked: applyMasked,
                 onHtml: s => transformHtml(s, applyItem, ix),
             })
+            let answered = false
+            if (value && typeof value === 'object') {
+                const done = synthetic(JSON.stringify(value), url, request)
+                if (done !== null) {
+                    for (const k of Object.keys(value)) delete value[k]
+                    Object.assign(value, JSON.parse(done))
+                    answered = true
+                }
+            }
             const rooted = rootHook(value, url, request)
+            const lyric = lyricsValue(value, url, request)
             report(url, before, value)
-            return changed || rooted
+            return changed || rooted || lyric || answered
         },
 
         /**

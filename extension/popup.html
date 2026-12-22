@@ -22,6 +22,10 @@
       <span><b>Расширение включено</b></span>
       <input type="checkbox" id="enabled">
     </label>
+    <label class="switch">
+      <span><b>Метка у подменённых треков</b><small>значок ⇄ после названия, если звук заменён</small></span>
+      <input type="checkbox" id="markReplaced">
+    </label>
     <button id="open" class="primary wide">Открыть редактор подмен</button>
     <p class="hint center" id="openHint">Быстрый вызов на vk.ru: <span class="keys"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>F</kbd></span></p>
   </section>
@@ -49,11 +53,7 @@
 
   <details class="card" id="diag">
     <summary>Что-то не работает</summary>
-    <p class="hint">Откройте vk.ru, нажмите на проблемный трек, затем здесь — кнопку. Отчёт без токенов и личных данных.</p>
-    <label class="switch">
-      <span><b>Подробная диагностика</b><small>включите, обновите вкладку ВК и повторите проблему: отчёт станет подробнее</small></span>
-      <input type="checkbox" id="debug">
-    </label>
+    <p class="hint">Откройте vk.ru, повторите проблему (включите трек, откройте текст или карточку артиста), затем здесь нажмите кнопку. Отчёт без токенов и личных данных.</p>
     <button id="copyReport" class="wide">Скопировать отчёт</button>
     <p class="hint" id="reportStatus"></p>
     <textarea id="reportText" readonly rows="6" hidden></textarea>

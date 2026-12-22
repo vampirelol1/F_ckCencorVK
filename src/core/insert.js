@@ -5,6 +5,7 @@
 // one, and with its own address in `url` and in a single `mp3` stream (the new player plays streams, not `url`).
 // If the player asks VK for such a track by id (audio.getById), the answer is completed from the registry kept here.
 
+import { marked } from './mark.js'
 import { normArtist, normTitle } from './names.js'
 import { coverObject } from './audio-item.js'
 
@@ -28,8 +29,29 @@ function hash(text) {
 
 export const synthKey = id => `${SYNTH_OWNER}_${id}`
 
+/** An id in the reserved range, the same for the same text on every load. */
+export const synthId = text => SYNTH_BASE + hash(text)
+
 /** Does this text (a request body or a query string) mention one of the added tracks? */
-export const mentionsSynthetic = text => typeof text === 'string' && text.includes('1999999999_')
+export const mentionsSynthetic = text => typeof text === 'string' && text.includes('1999999999')
+
+/** Convert a string, URLSearchParams, or FormData body to a form-encoded string. Never throws. */
+export function bodyToString(body) {
+    if (typeof body === 'string') return body
+    if (!body) return ''
+    try {
+        const tag = Object.prototype.toString.call(body)
+        if (tag === '[object URLSearchParams]') return body.toString()
+        if ((typeof FormData === 'function' && body instanceof FormData) || tag === '[object FormData]') {
+            const p = new URLSearchParams()
+            for (const [k, v] of body.entries()) if (typeof v === 'string') p.append(k, v)
+            return p.toString()
+        }
+    } catch {
+        /* not readable */
+    }
+    return ''
+}
 
 /** `{ name: value }` of a form-encoded body or of the query string of an address. Never throws. */
 export function requestParams(href, body) {
@@ -41,17 +63,21 @@ export function requestParams(href, body) {
             /* not a form */
         }
     }
-    if (typeof body === 'string') add(body)
-    else if (body && typeof body.toString === 'function' && Object.prototype.toString.call(body) === '[object URLSearchParams]') add(body.toString())
+    const text = bodyToString(body)
+    if (text) add(text)
     const q = typeof href === 'string' ? href.indexOf('?') : -1
     if (q !== -1) add(href.slice(q + 1))
     return out
 }
 
 /** One added track as VK's own audio object. `artistRef` = a `main_artists` entry copied from a real track of that artist, or null. */
-export function buildTrack(entry, artistRef, now = Date.now()) {
-    const id = SYNTH_BASE + hash(entry.url)
+export function buildTrack(entry, artistRef, now = Date.now(), albumInfo = null) {
+    const id = synthId(entry.url)
     const artist = entry.artists.join(', ')
+    const cover = entry.cover || albumInfo?.cover || ''
+    const albumId = albumInfo?.id ?? synthId(`album:${normArtist(entry.artists?.[0] || '')}|${normTitle(entry.album || entry.title)}`)
+    const albumTitle = albumInfo?.title || entry.album || entry.title
+    const albumAccessKey = albumInfo?.access_key || 'fck'
     return {
         artist,
         id,
@@ -66,16 +92,26 @@ export function buildTrack(entry, artistRef, now = Date.now()) {
         url: entry.url,
         audio_streams: [{ type: 'mp3', url: entry.url, fallback_url: entry.url }],
         date: Math.floor(now / 1000),
-        has_lyrics: false,
+        has_lyrics: true,
         track_id: id,
         main_artists: artistRef ? [artistRef] : [],
         is_official: true,
-        ...(entry.cover ? { thumb: coverObject(entry.cover) } : {}),
+        main_color: '',
+        permissions: { edit: false },
+        album: {
+            id: albumId,
+            owner_id: SYNTH_OWNER,
+            title: albumTitle,
+            access_key: albumAccessKey,
+            main_color: '',
+            ...(cover ? { thumb: coverObject(cover) } : {}),
+        },
+        ...(cover ? { thumb: coverObject(cover) } : {}),
     }
 }
 
 /** Whose page is this: the artist named most often among the real tracks. Returns { name (normalised), ref } or null. */
-function dominantArtist(items) {
+export function dominantArtist(items) {
     const counts = new Map()
     const refs = new Map()
     for (const it of items) {
@@ -95,15 +131,23 @@ function dominantArtist(items) {
     return best ? { name: best, ref: refs.get(best) || null } : null
 }
 
+/** Does this track belong to `artistName` (primary artist or album owner), rather than being a guest feature? */
+function isOwnTrack(entry, artistName) {
+    const primary = entry.primaryArtist || normArtist(entry.artists?.[0])
+    if (primary === artistName) return true
+    return Array.isArray(entry.albumArtists) && entry.albumArtists.includes(artistName)
+}
+
 /** The list's tracks of an artist that none of `shown` (VK objects) has by title; at most `limit`, as new objects, not yet registered. */
-function missingTracks(names, artist, shown, limit) {
+function missingTracks(names, artist, shown, limit, mark = false) {
     const present = new Set(shown.map(it => normTitle(it && it.title)))
     const out = []
-    const known = names.forArtist(artist.name)
+    const known = names.forArtist(artist.name).filter(entry => isOwnTrack(entry, artist.name))
     for (const entry of known) {
         if (out.length >= limit) break
         if (present.has(entry.norm) || present.has(normTitle(entry.title))) continue
         const track = buildTrack(entry, artist.ref)
+        if (mark) track.title = marked(track.title)
         if (out.some(t => t.id === track.id)) continue
         present.add(entry.norm) // two files with one title: show one
         out.push(track)
@@ -124,7 +168,7 @@ export function insertIntoArtistList(root, names, registry, request = {}, info =
     if (Number(request.offset) > 0) return (info.reason = 'не первая страница'), 0
     const artist = dominantArtist(items)
     if (!artist) return (info.reason = 'артист не определён'), 0
-    const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT)
+    const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT, info.mark === true)
     if (!tracks.length) return (info.reason = `в списке треков артиста «${artist.name}»: ${known}, все уже есть в ВК`), 0
     for (const t of tracks) {
         items.push(t)
@@ -170,7 +214,7 @@ export function insertIntoCatalog(root, names, registry, request = {}, info = {}
 
     const artist = dominantArtist(audios)
     if (!artist) return (info.reason = 'артист не определён'), 0
-    const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG)
+    const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG, info.mark === true)
     if (!tracks.length) return (info.reason = `в списке треков артиста «${artist.name}»: ${known}, все уже есть в ВК`), 0
     for (const t of tracks) {
         if (format === '3') t.access_key = 'fck'
@@ -188,7 +232,7 @@ export function insertIntoCatalog(root, names, registry, request = {}, info = {}
  */
 export function completeGetById(text, request, registry) {
     if (!registry.size) return null
-    const asked = String(request.audios ?? request.audio ?? '')
+    const asked = Object.values(request).join(',')
     const wanted = []
     for (const m of asked.matchAll(SYNTH_RE)) {
         const track = registry.get(`${SYNTH_OWNER}_${Number(m[1])}`)

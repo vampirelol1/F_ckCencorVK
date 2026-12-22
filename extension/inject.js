@@ -48,8 +48,8 @@
     }
     if (p.durationSec !== void 0) set(ix.duration, typeof a[ix.duration] === "string" ? String(p.durationSec) : p.durationSec);
     if (p.subtitle !== void 0 && typeof a[ix.subtitle] === "string") set(ix.subtitle, p.subtitle);
-    if (p.covers !== void 0 && typeof a[ix.covers] === "string") set(ix.covers, p.covers.join(","));
-    else if (p.coverIfMissing && typeof a[ix.covers] === "string" && !/^(?:https?:)?\/\//i.test(a[ix.covers])) set(ix.covers, p.coverIfMissing);
+    if (p.covers !== void 0 && typeof a[ix.covers] === "string") set(ix.covers, p.covers.length === 1 ? `${p.covers[0]},${p.covers[0]}` : p.covers.join(","));
+    else if (p.coverIfMissing && typeof a[ix.covers] === "string" && !/^(?:https?:)?\/\//i.test(a[ix.covers])) set(ix.covers, `${p.coverIfMissing},${p.coverIfMissing}`);
     return n;
   }
   function isAudioObject(o) {
@@ -65,12 +65,25 @@
   }
   var isPlaylistUrl = (v) => typeof v === "string" && /\.m3u8(?:[?#]|$)/i.test(v);
   var isPlaylistStream = (x) => x !== null && typeof x === "object" && Object.values(x).some((v) => isPlaylistUrl(v) || typeof v === "string" && /^(?:hls|m3u8)$/i.test(v));
+  function coverId(url) {
+    let h = 2166136261;
+    const s = String(url || "");
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `-1999999999_${9e8 + (h >>> 0) % 99999999}`;
+  }
   var COVER_SIZES = [34, 68, 135, 270, 300, 600, 1200];
-  var coverObject = (url) => ({ width: 600, height: 600, ...Object.fromEntries(COVER_SIZES.map((s) => [`photo_${s}`, url])) });
+  var coverObject = (url) => ({ width: 600, height: 600, id: coverId(url), ...Object.fromEntries(COVER_SIZES.map((s) => [`photo_${s}`, url])) });
   var hasCoverUrl = (o) => {
     const has = (t) => t !== null && typeof t === "object" && Object.keys(t).some((k) => /^photo_/.test(k) && typeof t[k] === "string" && /^(?:https?:)?\/\//i.test(t[k]));
     return has(o.thumb) || has(o.album?.thumb);
   };
+  function setObjectCover(o, url) {
+    o.thumb = coverObject(url);
+    if (o.album !== null && typeof o.album === "object") o.album.thumb = coverObject(url);
+  }
   function patchObject(o, p) {
     let n = 0;
     const restricted = looksRestricted(o);
@@ -79,8 +92,7 @@
       n++;
     };
     const setCover = (url) => {
-      o.thumb = coverObject(url);
-      if (o.album !== null && typeof o.album === "object") o.album.thumb = coverObject(url);
+      setObjectCover(o, url);
       n++;
     };
     const set = (k, v) => {
@@ -133,6 +145,15 @@
     if (p.albumTitle && o.album !== null && typeof o.album === "object" && typeof o.album.title === "string" && o.album.title.includes("*")) set2(o.album, "title", p.albumTitle);
     if (p.subtitle !== void 0 && typeof o.subtitle === "string") set("subtitle", p.subtitle);
     return n;
+  }
+
+  // src/core/mark.js
+  var MARK = " \u21C4";
+  function marked(title) {
+    return typeof title === "string" && title && !title.endsWith(MARK) ? title + MARK : title;
+  }
+  function unmarked(title) {
+    return typeof title === "string" && title.endsWith(MARK) ? title.slice(0, -MARK.length) : title;
   }
 
   // src/core/text.js
@@ -199,10 +220,13 @@
       if (e.u && e.al) patch.albumTitle = e.al;
       return patch;
     };
-    function find(title, artist, duration) {
+    const acceptor = (artist, duration) => {
       const d = duration > 0 && duration <= STUB_SECONDS ? 0 : duration;
       const haystack = ` ${normArtist(artist)} `;
-      const accepts = (e) => !(e.d > 0 && d > 0 && Math.abs(e.d - d) > DURATION_TOLERANCE) && e.a.some((a) => haystack.includes(` ${a} `));
+      return (e) => !(e.d > 0 && d > 0 && Math.abs(e.d - d) > DURATION_TOLERANCE) && e.a.some((a) => haystack.includes(` ${a} `));
+    };
+    function find(title, artist, duration) {
+      const accepts = acceptor(artist, duration);
       const pattern = maskPattern(title);
       if (pattern) {
         all ??= [...byTitle.values()].flat();
@@ -240,7 +264,22 @@
             for (const e of list) {
               if (!e.u || seen.has(e.u) || typeof e.T !== "string" || !e.T || !Array.isArray(e.A) || !e.A.length) continue;
               seen.add(e.u);
-              const track = { title: e.T, artists: e.A, durationSec: e.d, url: e.u, norm: e.t, cover: e.cv || "", album: e.al || "" };
+              const track = {
+                title: e.T,
+                artists: e.A,
+                primaryArtist: normArtist(e.A[0]),
+                albumArtists: Array.isArray(e.aa) ? e.aa : [],
+                albumType: typeof e.at === "string" ? e.at : "",
+                durationSec: e.d,
+                url: e.u,
+                norm: e.t,
+                cover: e.cv || "",
+                album: e.al || "",
+                year: e.y || 0,
+                date: e.rd || "",
+                single: e.at === "single",
+                lyrics: typeof e.ly === "string" ? e.ly : ""
+              };
               for (const a of e.a) {
                 const bucket = byArtist.get(a);
                 if (bucket) bucket.push(track);
@@ -250,6 +289,17 @@
           }
         }
         return byArtist.get(normArtist(artist)) || [];
+      },
+      /** Address of the lyrics file of a VK track (same rules as for the audio, the title may be masked), or null. */
+      lyricsFor(title, artist, duration) {
+        if (!byTitle.size || typeof title !== "string" || typeof artist !== "string") return null;
+        const accepts = acceptor(artist, Number(duration) || 0);
+        const pattern = maskPattern(title);
+        if (pattern) all ??= [...byTitle.values()].flat();
+        const pool = pattern ? all : byTitle.get(normTitle(title));
+        if (!pool) return null;
+        for (const e of pool) if (e.ly && (!pattern || pattern.test(e.t)) && accepts(e)) return e.ly;
+        return null;
       },
       /** The real title of an album VK shows masked («О***** Круг»), by the artist; null when unknown. */
       albumTitle(masked, artist) {
@@ -302,24 +352,44 @@
     return (h >>> 0) % 99999999;
   }
   var synthKey = (id) => `${SYNTH_OWNER}_${id}`;
-  var mentionsSynthetic = (text) => typeof text === "string" && text.includes("1999999999_");
+  var synthId = (text) => SYNTH_BASE + hash(text);
+  var mentionsSynthetic = (text) => typeof text === "string" && text.includes("1999999999");
+  function bodyToString(body) {
+    if (typeof body === "string") return body;
+    if (!body) return "";
+    try {
+      const tag = Object.prototype.toString.call(body);
+      if (tag === "[object URLSearchParams]") return body.toString();
+      if (typeof FormData === "function" && body instanceof FormData || tag === "[object FormData]") {
+        const p = new URLSearchParams();
+        for (const [k, v] of body.entries()) if (typeof v === "string") p.append(k, v);
+        return p.toString();
+      }
+    } catch {
+    }
+    return "";
+  }
   function requestParams(href, body) {
     const out = {};
-    const add = (text) => {
+    const add = (text2) => {
       try {
-        for (const [k, v] of new URLSearchParams(text)) if (!(k in out)) out[k] = v;
+        for (const [k, v] of new URLSearchParams(text2)) if (!(k in out)) out[k] = v;
       } catch {
       }
     };
-    if (typeof body === "string") add(body);
-    else if (body && typeof body.toString === "function" && Object.prototype.toString.call(body) === "[object URLSearchParams]") add(body.toString());
+    const text = bodyToString(body);
+    if (text) add(text);
     const q = typeof href === "string" ? href.indexOf("?") : -1;
     if (q !== -1) add(href.slice(q + 1));
     return out;
   }
-  function buildTrack(entry, artistRef, now = Date.now()) {
-    const id = SYNTH_BASE + hash(entry.url);
+  function buildTrack(entry, artistRef, now = Date.now(), albumInfo = null) {
+    const id = synthId(entry.url);
     const artist = entry.artists.join(", ");
+    const cover = entry.cover || albumInfo?.cover || "";
+    const albumId = albumInfo?.id ?? synthId(`album:${normArtist(entry.artists?.[0] || "")}|${normTitle(entry.album || entry.title)}`);
+    const albumTitle = albumInfo?.title || entry.album || entry.title;
+    const albumAccessKey = albumInfo?.access_key || "fck";
     return {
       artist,
       id,
@@ -334,11 +404,21 @@
       url: entry.url,
       audio_streams: [{ type: "mp3", url: entry.url, fallback_url: entry.url }],
       date: Math.floor(now / 1e3),
-      has_lyrics: false,
+      has_lyrics: true,
       track_id: id,
       main_artists: artistRef ? [artistRef] : [],
       is_official: true,
-      ...entry.cover ? { thumb: coverObject(entry.cover) } : {}
+      main_color: "",
+      permissions: { edit: false },
+      album: {
+        id: albumId,
+        owner_id: SYNTH_OWNER,
+        title: albumTitle,
+        access_key: albumAccessKey,
+        main_color: "",
+        ...cover ? { thumb: coverObject(cover) } : {}
+      },
+      ...cover ? { thumb: coverObject(cover) } : {}
     };
   }
   function dominantArtist(items) {
@@ -360,14 +440,20 @@
     for (const [n, c] of counts) if (c > bestCount) [best, bestCount] = [n, c];
     return best ? { name: best, ref: refs.get(best) || null } : null;
   }
-  function missingTracks(names, artist, shown, limit) {
+  function isOwnTrack(entry, artistName) {
+    const primary = entry.primaryArtist || normArtist(entry.artists?.[0]);
+    if (primary === artistName) return true;
+    return Array.isArray(entry.albumArtists) && entry.albumArtists.includes(artistName);
+  }
+  function missingTracks(names, artist, shown, limit, mark = false) {
     const present = new Set(shown.map((it) => normTitle(it && it.title)));
     const out = [];
-    const known = names.forArtist(artist.name);
+    const known = names.forArtist(artist.name).filter((entry) => isOwnTrack(entry, artist.name));
     for (const entry of known) {
       if (out.length >= limit) break;
       if (present.has(entry.norm) || present.has(normTitle(entry.title))) continue;
       const track = buildTrack(entry, artist.ref);
+      if (mark) track.title = marked(track.title);
       if (out.some((t) => t.id === track.id)) continue;
       present.add(entry.norm);
       out.push(track);
@@ -381,7 +467,7 @@
     if (Number(request.offset) > 0) return info.reason = "\u043D\u0435 \u043F\u0435\u0440\u0432\u0430\u044F \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430", 0;
     const artist = dominantArtist(items);
     if (!artist) return info.reason = "\u0430\u0440\u0442\u0438\u0441\u0442 \u043D\u0435 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u0451\u043D", 0;
-    const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT);
+    const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT, info.mark === true);
     if (!tracks.length) return info.reason = `\u0432 \u0441\u043F\u0438\u0441\u043A\u0435 \u0442\u0440\u0435\u043A\u043E\u0432 \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB: ${known}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
     for (const t of tracks) {
       items.push(t);
@@ -417,7 +503,7 @@
     if (!format) return info.reason = "\u0444\u043E\u0440\u043C\u0430\u0442 id \u043D\u0435 \u0440\u0430\u0441\u043F\u043E\u0437\u043D\u0430\u043D", 0;
     const artist = dominantArtist(audios);
     if (!artist) return info.reason = "\u0430\u0440\u0442\u0438\u0441\u0442 \u043D\u0435 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u0451\u043D", 0;
-    const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG);
+    const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG, info.mark === true);
     if (!tracks.length) return info.reason = `\u0432 \u0441\u043F\u0438\u0441\u043A\u0435 \u0442\u0440\u0435\u043A\u043E\u0432 \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB: ${known}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
     for (const t of tracks) {
       if (format === "3") t.access_key = "fck";
@@ -429,7 +515,7 @@
   }
   function completeGetById(text, request, registry) {
     if (!registry.size) return null;
-    const asked = String(request.audios ?? request.audio ?? "");
+    const asked = Object.values(request).join(",");
     const wanted = [];
     for (const m of asked.matchAll(SYNTH_RE)) {
       const track = registry.get(`${SYNTH_OWNER}_${Number(m[1])}`);
@@ -446,10 +532,498 @@
     return JSON.stringify({ response: [...list, ...wanted] });
   }
 
+  // src/core/releases.js
+  var MAX_RELEASES = 30;
+  var MEMORY_LIMIT = 4e3;
+  var SINGLES = /сингл|single|(^|\W)ep($|\W)/i;
+  var NOT_SINGLES = /альбом|album|плейлист|playlist|сборник/i;
+  var ALBUMS = /альбом|album/i;
+  var GENERIC_ALBUM_ARTISTS = /* @__PURE__ */ new Set(["various artists", "\u0441\u0431\u043E\u0440\u043D\u0438\u043A", "va", "various"]);
+  var DROP = ["original", "followed", "year", "thumbs", "main_color", "subtitle", "meta", "audios", "featured_artists", "exclusive", "badge", "card_subtitle", "restriction", "restrictions", "content_restricted"];
+  function isOwnRelease(entry, artistName) {
+    if (entry.albumType === "compilation") return false;
+    if (Array.isArray(entry.albumArtists) && entry.albumArtists.length) {
+      if (entry.albumArtists.every((a) => GENERIC_ALBUM_ARTISTS.has(a))) return false;
+      return entry.albumArtists.includes(artistName);
+    }
+    return (entry.primaryArtist || normArtist(entry.artists?.[0])) === artistName;
+  }
+  var createSeen = () => ({ releases: /* @__PURE__ */ new Set(), masked: [], tracks: [] });
+  function noteTrack(seen, title, artist) {
+    if (typeof title !== "string" || typeof artist !== "string") return;
+    seen.tracks.push([normTitle(title), ` ${normArtist(artist)} `]);
+    if (seen.tracks.length > MEMORY_LIMIT) seen.tracks.splice(0, 500);
+  }
+  function noteRelease(seen, title) {
+    if (typeof title !== "string" || !title) return;
+    const pattern = maskPattern(title);
+    if (pattern) {
+      if (seen.masked.length < 500 && !seen.masked.some((p) => p.source === pattern.source)) seen.masked.push(pattern);
+    } else if (seen.releases.size < MEMORY_LIMIT) seen.releases.add(normTitle(title));
+  }
+  var hasRelease = (seen, norm) => seen.releases.has(norm) || seen.masked.some((p) => p.test(norm));
+  var hasTrack = (seen, norm, artist) => seen.tracks.some(([t, a]) => t === norm && a.includes(` ${artist} `));
+  var idOf = (s) => {
+    const [owner, id] = String(s).split("_");
+    return `${owner}_${id}`;
+  };
+  function blocksOf(response) {
+    const sections = [...Array.isArray(response.catalog?.sections) ? response.catalog.sections : [], ...response.section ? [response.section] : []];
+    const blocks = [...sections.flatMap((s) => s && Array.isArray(s.blocks) ? s.blocks : []), ...response.block ? [response.block] : []];
+    let heading = "";
+    const out = [];
+    for (const b of blocks) {
+      if (!b || typeof b !== "object") continue;
+      const own = [b.title, b.layout?.title].find((t) => typeof t === "string" && t) || "";
+      if (Array.isArray(b.playlists_ids)) {
+        out.push({ block: b, title: own || heading });
+        heading = "";
+      } else if (own) heading = own;
+    }
+    for (const s of sections) {
+      const title = typeof s?.title === "string" ? s.title : "";
+      const crumbs = Array.isArray(s?.breadcrumbs) ? s.breadcrumbs : [];
+      const name = title || crumbs[crumbs.length - 1]?.label || "";
+      for (const row of out) if (!row.title && Array.isArray(s.blocks) && s.blocks.includes(row.block)) row.title = String(name);
+    }
+    return out;
+  }
+  function card(template, group, artist, id, accessKey, mark, now) {
+    const p = JSON.parse(JSON.stringify(template));
+    for (const k of DROP) delete p[k];
+    Object.assign(p, {
+      id,
+      owner_id: SYNTH_OWNER,
+      title: mark ? marked(group.title) : group.title,
+      description: "",
+      count: group.tracks.length,
+      followers: 0,
+      plays: 0,
+      create_time: group.date || group.year ? Math.floor((Date.parse(group.date || `${group.year}-01-01`) || now) / 1e3) : 0,
+      update_time: Math.floor(now / 1e3),
+      genres: [],
+      is_following: false,
+      is_explicit: false,
+      subtitle_badge: false,
+      play_button: true,
+      access_key: accessKey,
+      track_code: "",
+      main_artists: artist.ref ? [artist.ref] : [],
+      album: { type: group.single ? "single" : "main_only", view: template.album?.view || "default" },
+      main_color: "",
+      permissions: { play: true, share: false, edit: false, follow: false, delete: false, boom_download: false, save_as_copy: false }
+    });
+    if (group.year) p.year = group.year;
+    if (group.cover) p.photo = coverObject(group.cover);
+    else delete p.photo;
+    return p;
+  }
+  function insertReleases(root, names, seen, tracks, lists, info = {}) {
+    const response = root && typeof root === "object" ? root.response : null;
+    if (!response || typeof response !== "object" || !names || typeof names.forArtist !== "function") return info.reason = "\u043D\u0435\u0442 response", 0;
+    const playlists = Array.isArray(response.playlists) ? response.playlists.filter((p) => p && typeof p === "object") : [];
+    for (const p of playlists) if (p.owner_id !== SYNTH_OWNER) noteRelease(seen, p.title);
+    const rows = blocksOf(response).filter((r) => r.block.playlists_ids.length && r.block.playlists_ids.every((x) => typeof x === "string"));
+    if (!playlists.length || !rows.length) return info.reason = "\u043D\u0435\u0442 \u0431\u043B\u043E\u043A\u043E\u0432 \u0441 \u0440\u0435\u043B\u0438\u0437\u0430\u043C\u0438", 0;
+    if (info.params?.start_from) return info.reason = "\u043D\u0435 \u043F\u0435\u0440\u0432\u0430\u044F \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430", 0;
+    const byId = new Map(playlists.map((p) => [`${p.owner_id}_${p.id}`, p]));
+    const cardsOf = (row) => row.block.playlists_ids.map((s) => byId.get(idOf(s))).filter(Boolean);
+    const artist = dominantArtist(rows.flatMap(cardsOf));
+    if (!artist) return info.reason = "\u0430\u0440\u0442\u0438\u0441\u0442 \u043D\u0435 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u0451\u043D", 0;
+    const byArtist = (p) => Array.isArray(p.main_artists) && p.main_artists.some((a) => a && normArtist(a.name) === artist.name);
+    const own = rows.filter((row) => {
+      const mine = cardsOf(row).filter(byArtist).length;
+      return mine >= (info.minOwn || 1) && mine * 2 > row.block.playlists_ids.length;
+    });
+    const byLength = (a, b) => b.block.playlists_ids.length - a.block.playlists_ids.length;
+    const singles = own.find((r) => SINGLES.test(r.title)) ?? own.filter((r) => !NOT_SINGLES.test(r.title)).sort(byLength)[0];
+    if (!singles) return info.reason = "\u043D\u0435\u0442 \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0435\u0433\u043E \u0431\u043B\u043E\u043A\u0430 \u0440\u0435\u043B\u0438\u0437\u043E\u0432 \u044D\u0442\u043E\u0433\u043E \u0430\u0440\u0442\u0438\u0441\u0442\u0430", 0;
+    const albums = own.find((r) => ALBUMS.test(r.title) && r !== singles);
+    const groups = /* @__PURE__ */ new Map();
+    for (const entry of names.forArtist(artist.name)) {
+      if (!isOwnRelease(entry, artist.name)) continue;
+      const title = entry.album || entry.title;
+      const key = normTitle(title);
+      if (!key) continue;
+      let group = groups.get(key);
+      if (!group) groups.set(key, group = { key, title, cover: entry.cover, year: 0, date: "", single: true, tracks: [] });
+      if (!group.cover && entry.cover) group.cover = entry.cover;
+      if (group.tracks.some((t) => t.norm === entry.norm)) continue;
+      group.tracks.push(entry);
+      if (entry.year && (!group.year || entry.year < group.year)) group.year = entry.year;
+      if (entry.date && (!group.date || entry.date < group.date)) group.date = entry.date;
+      if ((entry.year || entry.date) && !entry.single) group.single = false;
+    }
+    const missing = [...groups.values()].filter((g) => !hasRelease(seen, g.key) && !g.tracks.every((t) => hasTrack(seen, t.norm, artist.name)));
+    if (!missing.length) return info.reason = `\u0430\u043B\u044C\u0431\u043E\u043C\u044B \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430: ${groups.size}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
+    missing.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || "").localeCompare(a.date || ""));
+    let count = 0;
+    for (const group of missing.slice(0, MAX_RELEASES)) {
+      const row = !group.single && albums || singles;
+      const template = cardsOf(row).find(byArtist);
+      const sample = row.block.playlists_ids.find((s) => idOf(s) === `${template.owner_id}_${template.id}`) || "";
+      const format = sample.split("_").length >= 3 ? 3 : 2;
+      const id = synthId(`release:${artist.name}|${group.key}`);
+      const key = synthKey(id);
+      if (byId.has(key)) continue;
+      const accessKey = format === 3 || template.access_key ? "fck" : "";
+      const albumInfo = { id, title: group.title, cover: group.cover, access_key: accessKey || "fck" };
+      const now = Date.now();
+      const items = group.tracks.map((entry) => {
+        const track = buildTrack(entry, artist.ref, now, albumInfo);
+        if (info.mark) track.title = marked(track.title);
+        tracks.set(synthKey(track.id), track);
+        return track;
+      });
+      const playlist = card(template, group, artist, id, accessKey, info.mark, now);
+      lists.set(key, { playlist, tracks: items });
+      response.playlists.push(playlist);
+      byId.set(key, playlist);
+      const ids = row.block.playlists_ids;
+      ids.splice(placeFor(ids, byId, playlist), 0, format === 3 ? `${SYNTH_OWNER}_${id}_fck` : key);
+      count++;
+    }
+    return count;
+  }
+  function placeFor(ids, byId, card2) {
+    if (!card2.year) return ids.length;
+    const at = ids.findIndex((s) => {
+      const other = byId.get(idOf(s));
+      if (!other) return false;
+      if (!other.year) return other.owner_id === SYNTH_OWNER;
+      return other.year < card2.year || other.year === card2.year && Number(other.create_time) < card2.create_time;
+    });
+    return at === -1 ? ids.length : at;
+  }
+  function releaseAsked(href, params, lists) {
+    if (!lists.size) return null;
+    const texts = [String(href || ""), ...Object.values(params || {}).map(String)];
+    for (const text of texts) {
+      for (const m of text.matchAll(/-1999999999_(\d{9})/g)) {
+        const hit = lists.get(synthKey(Number(m[1])));
+        if (hit) return hit;
+      }
+    }
+    if (String(params?.owner_id) === String(SYNTH_OWNER)) {
+      const hit = lists.get(synthKey(Number(params.playlist_id ?? params.album_id ?? params.id)));
+      if (hit) return hit;
+    }
+    return null;
+  }
+  function completeRelease(url, params, lists) {
+    const hit = releaseAsked(url, params, lists);
+    if (!hit) return null;
+    const { playlist, tracks } = hit;
+    const path = String(url).split("?")[0];
+    if (/audio\.getPlaylist(?:ById)?$|execute\.getPlaylist$/.test(path)) {
+      if (params?.extra_fields === "0" || params?.extra_fields === "false") return { response: playlist };
+      const duration = tracks.reduce((sum, t) => sum + (Number(t.duration) || 0), 0);
+      const artists = (Array.isArray(playlist.main_artists) ? playlist.main_artists : []).map((a) => ({ ...a, is_album_cover: false, photo: Array.isArray(a.photo) ? a.photo : [] }));
+      return { response: { playlist, artists, extra_recommendations_section_id: "", duration } };
+    }
+    if (/audio\.getIdsBySource$/.test(path)) return { response: { audios: tracks.map((t) => ({ audio_id: `${t.owner_id}_${t.id}`, track_code: "" })) } };
+    if (/audio\.get$/.test(path)) return { response: { count: tracks.length, items: tracks } };
+    if (/catalog\.(getAudio|getSection|getPlaylist|getAudioPlaylist)$/.test(path)) {
+      const ids = tracks.map((t) => `${t.owner_id}_${t.id}`);
+      const block = { id: "fckcensor_tracks", data_type: "music_audios", layout: { name: "list" }, audios_ids: ids };
+      const section = { id: "fckcensor", title: playlist.title, blocks: [block] };
+      return { response: { catalog: { default_section: section.id, sections: [section] }, section, audios: tracks, playlists: [playlist] } };
+    }
+    return null;
+  }
+
+  // src/core/synthetic.js
+  var tryJson = (text) => {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return void 0;
+    }
+  };
+  function batchRequests(body) {
+    const text = bodyToString(body);
+    if (!text || text.length > 2e6) return null;
+    const candidates = [text];
+    try {
+      const form = new URLSearchParams(text);
+      if (form.has("requests")) candidates.push(form.get("requests"));
+      candidates.push(decodeURIComponent(text));
+    } catch {
+    }
+    for (const candidate of candidates) {
+      const json = tryJson(candidate);
+      let list = Array.isArray(json) ? json : json?.requests;
+      if (typeof list === "string") list = tryJson(list);
+      if (Array.isArray(list) && list.length && list.every((r) => r && typeof r === "object" && typeof r.method === "string")) return list;
+    }
+    return null;
+  }
+  function flatParams(request) {
+    const out = {};
+    const add = (value, key, depth) => {
+      if (depth > 4 || value === null || value === void 0) return;
+      if (typeof value === "object") {
+        for (const [k, v] of Object.entries(value)) if (depth > 0 || k !== "method" && k !== "id") add(v, k, depth + 1);
+        return;
+      }
+      const s = String(value);
+      if (/^[\w.]+=[^&]*(&[\w.]+=[^&]*)+$|^(owner_id|playlist_id|audios|entity_id|source)=/.test(s)) {
+        for (const [k, v] of new URLSearchParams(s)) if (!(k in out)) out[k] = v;
+      }
+      if (key && !(key in out)) out[key] = s;
+    };
+    add(request, "", 0);
+    return out;
+  }
+  function tracksAsked(params, tracks) {
+    const wanted = /* @__PURE__ */ new Map();
+    for (const value of Object.values(params || {})) {
+      for (const m of String(value).matchAll(/-1999999999_(\d{9})/g)) {
+        const track = tracks.get(synthKey(Number(m[1])));
+        if (track) wanted.set(track.id, track);
+      }
+    }
+    return [...wanted.values()];
+  }
+  var methodOf = (url) => (String(url).split("?")[0].match(/\/method\/([A-Za-z]+\.[A-Za-z]+)$/) || [])[1] || "";
+  function answerMethod(method, params, vkAnswer, tracks, lists) {
+    if (method === "audio.getById") {
+      if (!tracksAsked(params, tracks).length) return null;
+      const done = completeGetById(vkAnswer === void 0 ? "" : JSON.stringify(vkAnswer), params, tracks);
+      return done ? JSON.parse(done) : null;
+    }
+    return completeRelease(`/method/${method}`, params, lists);
+  }
+  var concerns = (params, tracks, lists) => !!releaseAsked("", params, lists) || tracksAsked(params, tracks).length > 0;
+  var COVER_URL_RE = /(?:vkuserphoto\.ru|userapi\.com)\/.*\.(?:jpg|jpeg|png|webp)/i;
+  function replaceCoverUrls(val, cover) {
+    if (typeof val === "string") {
+      if (!COVER_URL_RE.test(val)) return val;
+      if (!cover) return "";
+      return val.includes(",") ? `${cover},${cover}` : cover;
+    }
+    if (Array.isArray(val)) return val.map((v) => replaceCoverUrls(v, cover));
+    if (val && typeof val === "object") {
+      const out = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (/^photo_\d+$/.test(k) && typeof v === "string" && /^(?:https?:)?\/\//i.test(v)) out[k] = cover;
+        else out[k] = replaceCoverUrls(v, cover);
+      }
+      return out;
+    }
+    return val;
+  }
+  function positionalTrack(track, template, ix = DEFAULT_INDEX) {
+    const cover = track.thumb?.photo_600 || track.album?.thumb?.photo_600 || "";
+    const a = Array.isArray(template) ? JSON.parse(JSON.stringify(template)) : [0, 0, "", "", "", 0, 0, 0, "", 0, 0, "", "", "//////", "", { duration: 0, content_id: "", puid22: 0 }, "", [], "", "", "", 0, 0, false, "", false, "", false, "", "", 0, []];
+    const hlsSlots = new Set(playlistSlotIndexes(a, ix));
+    for (let i = 0; i < a.length; i++) {
+      if (i === ix.url || i === ix.title || i === ix.artist || hlsSlots.has(i)) continue;
+      a[i] = replaceCoverUrls(a[i], cover);
+    }
+    a[ix.id] = track.id;
+    a[ix.owner] = track.owner_id;
+    a[ix.url] = track.url;
+    a[ix.title] = track.title;
+    a[ix.artist] = track.artist;
+    a[ix.duration] = track.duration;
+    a[6] = track.album?.id || 0;
+    if (a.length > 10) a[10] = (typeof a[10] === "number" ? a[10] : 0) | 1;
+    a[ix.covers] = cover ? `${cover},${cover}` : "";
+    if (a.length > 15 && a[15] && typeof a[15] === "object") {
+      a[15].content_id = "";
+      a[15].duration = track.duration || 0;
+    }
+    a[ix.subtitle] = "";
+    if (a.length > 17) a[17] = (track.main_artists || []).map((m) => ({ id: m.id, name: m.name }));
+    if (a.length > 18) a[18] = "";
+    if (a.length > 19) a[19] = track.album ? [track.album.owner_id ?? SYNTH_OWNER, track.album.id, track.album.access_key || "fck"] : "";
+    for (const i of hlsSlots) a[i] = "";
+    return a;
+  }
+  function completeReload(text, params, tracks, template, ix) {
+    const wanted = tracksAsked(params, tracks);
+    if (!wanted.length) return null;
+    const prefix = (text.match(/^\s*<!--/) || [""])[0];
+    const json = tryJson(text.slice(prefix.length));
+    const payload = json?.payload;
+    if (!Array.isArray(payload) || !Array.isArray(payload[1])) return null;
+    if (!Array.isArray(payload[1][0])) payload[1][0] = [];
+    const list = payload[1][0];
+    const present = new Set(list.map((it) => Array.isArray(it) ? `${it[1]}_${it[0]}` : ""));
+    const missing = wanted.filter((t) => !present.has(`${SYNTH_OWNER}_${t.id}`));
+    if (!missing.length) return null;
+    list.push(...missing.map((t) => positionalTrack(t, template, ix)));
+    return prefix + JSON.stringify(json);
+  }
+  function completeSynthetic(text, url, request, { tracks, lists, template, ix, onAnswer }) {
+    if (!request || !tracks.size && !lists.size) return null;
+    if (methodOf(url) === "batch.call") {
+      const requests = batchRequests(request.body);
+      if (!requests) return null;
+      let json;
+      let changed = false;
+      requests.forEach((one, i) => {
+        const params2 = flatParams(one);
+        if (!concerns(params2, tracks, lists)) return;
+        if (json === void 0) json = tryJson(text) ?? null;
+        const responses = Array.isArray(json?.responses) ? json.responses : null;
+        if (!responses) return;
+        const at = responses.findIndex((r) => r && one.id !== void 0 && r.id === one.id);
+        const slot = responses[at === -1 ? i : at];
+        if (!slot || typeof slot !== "object") return;
+        const answer2 = answerMethod(one.method, params2, slot.body, tracks, lists);
+        onAnswer?.(one.method, params2, !!answer2);
+        if (!answer2) return;
+        slot.body = answer2;
+        if (typeof slot.status === "number" && slot.status >= 400) slot.status = 200;
+        changed = true;
+      });
+      return changed ? JSON.stringify(json) : null;
+    }
+    const params = request.params || {};
+    if (/act=reload_audios?(&|$)/.test(url) || params.act === "reload_audios") {
+      const done = completeReload(text, params, tracks, template, ix);
+      if (done) onAnswer?.("reload_audios", params, true);
+      return done;
+    }
+    const method = methodOf(url);
+    if (!method || method === "audio.getLyrics" || !concerns(params, tracks, lists)) return null;
+    const answer = answerMethod(method, params, tryJson(text), tracks, lists);
+    onAnswer?.(method, params, !!answer);
+    return answer ? JSON.stringify(answer) : null;
+  }
+
+  // src/core/covers.js
+  var LIMIT = 5e3;
+  var MAX_DEPTH = 14;
+  var VK_IMAGE = /^https:\/\/[a-z0-9.-]+\.(?:vkuserphoto\.ru|userapi\.com|vk\.ru|vk\.com|vkuseraudio\.ru|mycdn\.me)\//i;
+  var ID = /^-?\d+$/;
+  var pick = (photo) => {
+    if (!photo || typeof photo !== "object") return "";
+    for (const k of ["photo_600", "photo_300", "photo_270", "photo_1200", "photo_135"]) if (typeof photo[k] === "string" && VK_IMAGE.test(photo[k])) return photo[k];
+    return "";
+  };
+  var keyOf = (owner, id) => ID.test(String(owner)) && ID.test(String(id)) ? `${owner}_${id}` : "";
+  function createAlbumCovers() {
+    const covers = /* @__PURE__ */ new Map();
+    const members = /* @__PURE__ */ new Map();
+    const put = (map, key, value, replace) => {
+      if (!key || !value || !replace && map.has(key)) return;
+      if (map.size >= LIMIT && !map.has(key)) map.delete(map.keys().next().value);
+      map.set(key, value);
+    };
+    const visit = (node, depth) => {
+      if (node === null || typeof node !== "object" || depth > MAX_DEPTH) return;
+      if (Array.isArray(node)) {
+        for (const v of node) visit(v, depth + 1);
+        return;
+      }
+      if (isAudioObject(node)) {
+        const album = node.album;
+        if (album && typeof album === "object" && !looksRestricted(node)) put(covers, keyOf(album.owner_id, album.id), pick(album.thumb), false);
+        return;
+      }
+      if (node.photo && typeof node.title === "string" && Array.isArray(node.main_artists) && node.main_artists.length) put(covers, keyOf(node.owner_id, node.id), pick(node.photo), true);
+      for (const v of Object.values(node)) visit(v, depth + 1);
+    };
+    const source = (params, answer) => {
+      const entity = String(params?.entity_id ?? "").match(/^(-?\d+)_(\d+)/);
+      const audios = answer?.response?.audios;
+      if (!entity || !Array.isArray(audios)) return;
+      for (const a of audios) {
+        const id = String(a?.audio_id ?? "").match(/^(-?\d+)_(\d+)/);
+        if (id) put(members, trackKey(id[1], id[2]), `${entity[1]}_${entity[2]}`, true);
+      }
+    };
+    const forKey = (key) => key ? covers.get(key) || "" : "";
+    return {
+      /** Look through a parsed answer BEFORE its tracks are patched. */
+      note(value, url, request) {
+        visit(value, 0);
+        const where = String(url).split("?")[0];
+        if (where.endsWith("audio.getIdsBySource")) source(request?.params, value);
+        else if (where.endsWith("batch.call") && Array.isArray(value?.responses)) {
+          const requests = batchRequests(request?.body) || [];
+          requests.forEach((one, i) => {
+            if (one.method !== "audio.getIdsBySource") return;
+            const hit = value.responses.find((r) => r && one.id !== void 0 && r.id === one.id) ?? value.responses[i];
+            source(flatParams(one), hit?.body);
+          });
+        }
+      },
+      /** The album cover of a track object, or ''. */
+      forObject(o) {
+        return forKey(keyOf(o.album?.owner_id, o.album?.id)) || forKey(members.get(trackKey(o.owner_id, o.id)));
+      },
+      /** The same for a positional track (al_audio.php): slot 19 holds [owner, id, access_key] of the album. */
+      forItem(item, ix) {
+        const album = Array.isArray(item[19]) ? item[19] : [];
+        return forKey(keyOf(album[0], album[1])) || forKey(members.get(trackKey(item[ix.owner], item[ix.id])));
+      }
+    };
+  }
+
+  // src/core/lyrics.js
+  var MAX_LINES = 600;
+  var isMaskedLine = (line) => typeof line === "string" && (/\*{2,}/.test(line) || new RegExp("\\p{L}\\*|\\*\\p{L}", "u").test(line));
+  function lyricCandidates(params) {
+    const keys = [];
+    const numbers = [];
+    for (const value of Object.values(params && typeof params === "object" ? params : {})) {
+      const s = String(value);
+      if (s.length > 200) continue;
+      for (const m of s.matchAll(/(-?\d{1,12})_(\d{1,12})/g)) keys.push(`${m[1]}_${m[2]}`);
+      if (/^\d{4,12}$/.test(s)) numbers.push(s);
+    }
+    return { keys, numbers };
+  }
+  function paramShapes(params) {
+    return Object.entries(params && typeof params === "object" ? params : {}).slice(0, 14).map(([k, v]) => {
+      const s = String(v);
+      const shape2 = /token|key|hash|sid|secret|sig|auth/i.test(k) ? "*" : s.length > 40 ? "long" : s.replace(/\d+/g, "#").replace(/[A-Za-z]{4,}/g, "a\u2026");
+      return /^[A-Za-z_][\w.\[\]-]{0,29}$/.test(k) ? `${k}=${shape2}` : "json-\u0442\u0435\u043B\u043E";
+    }).join(" ");
+  }
+  function applyLyrics(body, payload, credits = null) {
+    const isArr = Array.isArray(payload);
+    const lines = isArr ? payload : payload && Array.isArray(payload.lines) ? payload.lines : null;
+    const rawTs = !isArr && payload && Array.isArray(payload.timestamps) ? payload.timestamps : null;
+    if (!body || typeof body !== "object" || Array.isArray(body) || !lines || !lines.length) return false;
+    const timestamps = rawTs && rawTs.length >= 2 ? rawTs.filter((t) => t && Number.isFinite(Number(t.begin)) && Number.isFinite(Number(t.end)) && typeof t.line === "string" && t.line.trim()).slice(0, MAX_LINES).map((t) => ({ begin: Math.max(0, Math.round(Number(t.begin))), end: Math.max(0, Math.round(Number(t.end))), line: String(t.line) })) : null;
+    const hasTs = !!(timestamps && timestamps.length >= 2);
+    const response = body.response && typeof body.response === "object" && !Array.isArray(body.response) ? body.response : null;
+    const lyrics = response && response.lyrics && typeof response.lyrics === "object" ? response.lyrics : null;
+    const current = lyrics && Array.isArray(lyrics.text) ? lyrics.text : null;
+    const currentTs = lyrics && Array.isArray(lyrics.timestamps) ? lyrics.timestamps : null;
+    const currentTsLines = currentTs ? currentTs.map((t) => t && typeof t.line === "string" ? t.line : "") : [];
+    const hasText = !!current && current.some((l) => typeof l === "string" && l.trim());
+    const hasCurTs = !!currentTs && currentTs.length >= 2;
+    const has = hasText || hasCurTs;
+    const masked = current && current.some(isMaskedLine) || currentTsLines.some(isMaskedLine);
+    if (has && !masked && (hasCurTs || !hasTs)) return "kept";
+    const next = { ...lyrics || {}, language: lyrics && typeof lyrics.language === "string" && lyrics.language ? lyrics.language : "ru", text: lines.slice() };
+    if (hasTs) next.timestamps = timestamps;
+    else if (Array.isArray(next.timestamps) && next.timestamps.length !== lines.length) delete next.timestamps;
+    delete body.error;
+    body.response = { md5: response && typeof response.md5 === "string" ? response.md5 : "fckcensor", credits: response ? response.credits ?? (credits || null) : credits || null, ...response || {}, lyrics: next };
+    return has ? "replaced" : "added";
+  }
+  function lyricsInText(text, payload, credits = null) {
+    let body;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return { text: null, action: "none" };
+    }
+    const action = applyLyrics(body, payload, credits);
+    return action === "replaced" || action === "added" ? { text: JSON.stringify(body), action } : { text: null, action: action || "none" };
+  }
+
   // src/core/transform.js
   var MAX_TEXT = 8 * 1024 * 1024;
   var ATTR_RE = /data-audio=(?:"([^"]*)"|'([^']*)')/g;
-  var MAX_DEPTH = 14;
+  var MAX_DEPTH2 = 14;
   function transformHtml(html, onItem, ix = DEFAULT_INDEX) {
     if (html.indexOf("data-audio=") === -1) return html;
     let changed = false;
@@ -480,7 +1054,7 @@
       }
     };
     const visit = (node, depth) => {
-      if (node === null || typeof node !== "object" || depth > MAX_DEPTH) return;
+      if (node === null || typeof node !== "object" || depth > MAX_DEPTH2) return;
       if (Array.isArray(node)) {
         if (isAudioItem(node, ix)) {
           if (h.onItem(node)) changed = true;
@@ -568,25 +1142,49 @@
   }
 
   // src/core/engine.js
-  function createEngine(state2, { onSeen: onSeen2, log, onNameMiss, onPatched, onObjectSeen, onInserted, onInsertNote, onMaskedAlbum, onArrayItem } = {}) {
+  var LYRICS_URL = /audio\.getLyrics/;
+  function createEngine(state2, { onSeen: onSeen2, log, onNameMiss, onPatched, onObjectSeen, onInserted, onInsertNote, onMaskedAlbum, onArrayItem, onTrack, onLyrics, onAnswer, onCover } = {}) {
     let found = 0;
     let patched = 0;
     const shapeLogged = /* @__PURE__ */ new Set();
     let inserted = 0;
     state2.synth ??= /* @__PURE__ */ new Map();
+    state2.synthLists ??= /* @__PURE__ */ new Map();
+    const vkSeen = createSeen();
+    const albumCovers = createAlbumCovers();
+    let template = null;
+    const synthetic = (text, url, request) => state2.enabled && request && (state2.synth.size || state2.synthLists.size) ? completeSynthetic(text, url, request, { tracks: state2.synth, lists: state2.synthLists, template, ix: state2.ix || void 0, onAnswer }) : null;
     const rootHook = (value, url, request) => {
       if (!state2.enabled || !state2.insert || !state2.names) return false;
       const byList = /audio\.getAudiosByArtist/.test(url);
       const byCatalog = !byList && /catalog\.getAudioArtist/.test(url);
-      if (!byList && !byCatalog) return false;
+      const bySection = !byList && !byCatalog && /catalog\.getSection/.test(url);
+      if (!byList && !byCatalog && !bySection) return false;
+      const params = request?.params || {};
       const info = {};
-      const n = (byList ? insertIntoArtistList : insertIntoCatalog)(value, state2.names, state2.synth, request?.params || {}, info);
-      if (n) {
-        inserted += n;
-        onInserted?.(n, url);
+      info.mark = state2.mark === true;
+      let n = 0;
+      if (byList || byCatalog) {
+        n = (byList ? insertIntoArtistList : insertIntoCatalog)(value, state2.names, state2.synth, params, info);
+        if (n) {
+          inserted += n;
+          onInserted?.(n, url);
+        }
+        onInsertNote?.(url, n ? `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E ${n}` : info.reason || "?");
       }
-      onInsertNote?.(url, n ? `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E ${n}` : info.reason || "?");
-      return n > 0;
+      let cards = 0;
+      if (byCatalog || bySection) {
+        const beforeLists = state2.synthLists.size;
+        const about = { params, mark: info.mark, minOwn: bySection ? 3 : 1 };
+        cards = insertReleases(value, state2.names, vkSeen, state2.synth, state2.synthLists, about);
+        if (cards && onCover && state2.synthLists.size > beforeLists) {
+          for (const { playlist } of state2.synthLists.values()) {
+            if (playlist?.photo?.photo_600) onCover(playlist.photo.photo_600);
+          }
+        }
+        if (cards || !/^(нет response|нет блоков с релизами)$/.test(about.reason)) onInsertNote?.(url, cards ? `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u043A\u0430\u0440\u0442\u043E\u0447\u0435\u043A: ${cards}` : about.reason || "?", "\u0440\u0435\u043B\u0438\u0437\u044B");
+      }
+      return n + cards > 0;
     };
     const lookup = (key, title, artist, duration) => {
       const byKey = state2.patches.get(key);
@@ -602,15 +1200,28 @@
       if (!key) return false;
       found++;
       onSeen2?.(key, item[ix.title], item[ix.artist]);
+      onTrack?.(key, item[ix.title], item[ix.artist], item[ix.duration]);
+      if (item.length >= 20 && item[ix.url] && item[ix.owner] !== SYNTH_OWNER) {
+        const hasCover = typeof item[ix.covers] === "string" && /^(?:https?:)?\/\//i.test(item[ix.covers]);
+        if (!template || !template[ix.covers] && hasCover) template = JSON.parse(JSON.stringify(item));
+      }
+      if (item[ix.owner] !== SYNTH_OWNER) noteTrack(vkSeen, item[ix.title], item[ix.artist]);
       if (!state2.enabled) return false;
-      const patch = lookup(key, item[ix.title], item[ix.artist], item[ix.duration]);
+      let patch = lookup(key, item[ix.title], item[ix.artist], item[ix.duration]);
       onArrayItem?.(item, ix, !!patch);
       if (!patch) return false;
+      const album = albumCovers.forItem(item, ix);
+      if (album && !patch.covers) patch = { ...patch, coverIfMissing: album };
       const urlBefore = item[ix.url];
       const hls = patch.url ? playlistSlots(item, ix) : 0;
       const changed = patchItem(item, patch, ix) > 0;
       if (changed) {
+        if (onCover && typeof item[ix.covers] === "string" && item[ix.covers]) {
+          const firstCover = item[ix.covers].split(",")[0].trim();
+          if (/^https?:\/\//i.test(firstCover)) onCover(firstCover);
+        }
         patched++;
+        if (state2.mark && patch.url && typeof item[ix.title] === "string") item[ix.title] = marked(item[ix.title]);
         onPatched?.(key, hls ? [...Object.keys(patch), `hls-\u0441\u043B\u043E\u0442\u043E\u0432 \u043E\u0447\u0438\u0449\u0435\u043D\u043E ${hls}`] : Object.keys(patch), urlBefore, item[ix.url]);
       }
       return changed;
@@ -620,16 +1231,35 @@
       if (!key) return false;
       found++;
       onSeen2?.(key, obj.title, obj.artist);
-      const patch = state2.enabled ? lookup(key, obj.title, obj.artist, obj.duration) : null;
+      onTrack?.(key, obj.title, obj.artist, obj.duration, obj.track_id);
+      if (obj.owner_id !== SYNTH_OWNER) noteTrack(vkSeen, obj.title, obj.artist);
+      else if (onCover && obj.thumb?.photo_600) onCover(obj.thumb.photo_600);
+      let patch = state2.enabled ? lookup(key, obj.title, obj.artist, obj.duration) : null;
+      const album = state2.enabled && obj.owner_id !== SYNTH_OWNER ? albumCovers.forObject(obj) : "";
+      let covered = false;
+      if (album && patch && !patch.covers) patch = { ...patch, coverIfMissing: album };
+      else if (album && !patch && looksRestricted(obj)) {
+        setObjectCover(obj, album);
+        covered = true;
+        patched++;
+      }
       onObjectSeen?.(obj, !!patch);
-      if (!patch) return false;
+      let lyricsFlag = false;
+      if (state2.enabled && obj.has_lyrics === false && state2.names && typeof state2.names.lyricsFor === "function" && state2.names.lyricsFor(obj.title, obj.artist, obj.duration)) {
+        obj.has_lyrics = true;
+        lyricsFlag = true;
+        patched++;
+      }
+      if (!patch) return lyricsFlag || covered;
       const urlBefore = obj.url;
       const changed = patchObject(obj, patch) > 0;
       if (changed) {
+        if (obj.thumb?.photo_600) onCover?.(obj.thumb.photo_600);
         patched++;
+        if (state2.mark && patch.url) obj.title = marked(obj.title);
         onPatched?.(key, Object.keys(patch), urlBefore, obj.url);
       }
-      return changed;
+      return changed || lyricsFlag;
     };
     const applyMasked = (node) => {
       if (!state2.enabled || !state2.names || typeof state2.names.albumTitle !== "function") return false;
@@ -643,7 +1273,7 @@
       return true;
     };
     const report = (url, before, parsed) => {
-      if (!state2.debug || !log) return;
+      if (!state2.verbose || !log) return;
       const nowFound = found - before.found;
       if (nowFound > 0) log(`${url}: audio items found=${nowFound}, patched=${patched - before.patched}`);
       else if (parsed !== void 0) {
@@ -654,15 +1284,83 @@
         }
       }
     };
+    const lyricsNote = (request, hit, lines, action, trace = "") => onLyrics?.({ params: paramShapes(request.params), known: hit.known, listed: !!hit.url, loaded: !!(lines && lines.length), action, trace });
+    const lyricsLines = (request) => {
+      const params = request.params || {};
+      const hit = state2.lyrics.find(params);
+      const lines = hit.cacheKey || hit.url ? state2.lyrics.linesFor(params) : void 0;
+      const meta = typeof state2.lyrics.metaFor === "function" ? state2.lyrics.metaFor(params) : null;
+      const timestamps = Array.isArray(meta?.timestamps) ? meta.timestamps : [];
+      return { hit, lines, timestamps, source: meta?.source || "", trace: meta?.trace || "" };
+    };
+    const batchLyrics = (value, url, request) => {
+      if (!/batch\.call/.test(url) || !value || !Array.isArray(value.responses)) return false;
+      const requests = batchRequests(request.body);
+      if (!requests) return false;
+      let changed = false;
+      requests.forEach((one, i) => {
+        if (one.method !== "audio.getLyrics") return;
+        const at = value.responses.findIndex((r) => r && one.id !== void 0 && r.id === one.id);
+        const slot = value.responses[at === -1 ? i : at];
+        if (!slot || typeof slot !== "object" || !slot.body || typeof slot.body !== "object") return;
+        const req = { params: flatParams(one) };
+        const { hit, lines, timestamps, source, trace } = lyricsLines(req);
+        if (!lines || !lines.length) {
+          lyricsNote(req, hit, lines, hit.url ? "\u0441\u0442\u0440\u043E\u043A\u0438 \u043D\u0435 \u043F\u043E\u043B\u0443\u0447\u0435\u043D\u044B" : hit.known ? "\u0442\u0435\u043A\u0441\u0442 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D" : "\u0442\u0440\u0435\u043A \u043D\u0435 \u043E\u043F\u043E\u0437\u043D\u0430\u043D", trace);
+          return;
+        }
+        const credits = source === "lrc.red" ? "lrc.red" : null;
+        const action = applyLyrics(slot.body, { lines, timestamps }, credits);
+        lyricsNote(req, hit, lines, action || "none", trace);
+        if (action === "replaced" || action === "added") {
+          if (typeof slot.status === "number" && slot.status >= 400) slot.status = 200;
+          changed = true;
+        }
+      });
+      return changed;
+    };
+    const lyricsText = (text, url, request) => {
+      if (!state2.enabled || !state2.lyrics || !request) return text;
+      if (LYRICS_URL.test(url)) {
+        const { hit, lines, timestamps, source, trace } = lyricsLines(request);
+        if (!lines || !lines.length) {
+          lyricsNote(request, hit, lines, hit.url ? "\u0441\u0442\u0440\u043E\u043A\u0438 \u043D\u0435 \u043F\u043E\u043B\u0443\u0447\u0435\u043D\u044B" : hit.known ? "\u0442\u0435\u043A\u0441\u0442 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D" : "\u0442\u0440\u0435\u043A \u043D\u0435 \u043E\u043F\u043E\u0437\u043D\u0430\u043D", trace);
+          return text;
+        }
+        const done = lyricsInText(text, { lines, timestamps }, source === "lrc.red" ? "lrc.red" : null);
+        lyricsNote(request, hit, lines, done.action, trace);
+        return done.text ?? text;
+      }
+      if (/batch\.call/.test(url) && request.body && String(request.body).includes("audio.getLyrics")) {
+        try {
+          const value = JSON.parse(text);
+          if (batchLyrics(value, url, request)) return JSON.stringify(value);
+        } catch {
+        }
+      }
+      return text;
+    };
+    const lyricsValue = (value, url, request) => {
+      if (!state2.enabled || !state2.lyrics || !request) return false;
+      if (LYRICS_URL.test(url)) {
+        const { hit, lines, timestamps, source, trace } = lyricsLines(request);
+        if (!lines || !lines.length) {
+          lyricsNote(request, hit, lines, hit.url ? "\u0441\u0442\u0440\u043E\u043A\u0438 \u043D\u0435 \u043F\u043E\u043B\u0443\u0447\u0435\u043D\u044B" : hit.known ? "\u0442\u0435\u043A\u0441\u0442 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D" : "\u0442\u0440\u0435\u043A \u043D\u0435 \u043E\u043F\u043E\u0437\u043D\u0430\u043D", trace);
+          return false;
+        }
+        const action = applyLyrics(value, { lines, timestamps }, source === "lrc.red" ? "lrc.red" : null);
+        lyricsNote(request, hit, lines, action || "none", trace);
+        return action === "replaced" || action === "added";
+      }
+      return batchLyrics(value, url, request);
+    };
     return {
       /** Transform a response body. Returns the same string when nothing changed. */
       text(text, url, request) {
         const before = { found, patched };
         let parsed;
-        if (state2.enabled && state2.synth.size && /audio\.getById/.test(url) && request) {
-          const done = completeGetById(text, request.params, state2.synth);
-          if (done) text = done;
-        }
+        const done = synthetic(text, url, request);
+        if (done !== null) text = done;
         const out = transformText(text, {
           ix: state2.ix,
           jsonAllowed: state2.jsonRe.test(url),
@@ -672,15 +1370,17 @@
           onRoot: (v) => rootHook(v, url, request),
           onParsed: (v) => {
             parsed = v;
+            if (state2.enabled) albumCovers.note(v, url, request);
           }
         });
         report(url, before, parsed);
-        return out;
+        return lyricsText(out, url, request);
       },
       /** Transform an already parsed value (XHR with responseType "json") in place. */
       json(value, url, request) {
         const before = { found, patched };
         const ix = state2.ix || DEFAULT_INDEX;
+        if (state2.enabled) albumCovers.note(value, url, request);
         const changed = walk(value, {
           ix,
           onItem: applyItem,
@@ -688,9 +1388,19 @@
           onMasked: applyMasked,
           onHtml: (s) => transformHtml(s, applyItem, ix)
         });
+        let answered = false;
+        if (value && typeof value === "object") {
+          const done = synthetic(JSON.stringify(value), url, request);
+          if (done !== null) {
+            for (const k of Object.keys(value)) delete value[k];
+            Object.assign(value, JSON.parse(done));
+            answered = true;
+          }
+        }
         const rooted = rootHook(value, url, request);
+        const lyric = lyricsValue(value, url, request);
         report(url, before, value);
-        return changed || rooted;
+        return changed || rooted || lyric || answered;
       },
       /**
        * Patch `data-audio` attributes of elements that are already in the DOM (server-rendered rows on a hard page load).
@@ -739,6 +1449,235 @@
     return () => target.removeEventListener(name, handler);
   }
 
+  // src/inject/cover-fix.js
+  var VK_COVER_HOST = /\.(?:vkuserphoto\.ru|userapi\.com)\//i;
+  var SYNTH_OWNER2 = -1999999999;
+  var DEBOUNCE_MS = 250;
+  var POLL_MS = 700;
+  var CONTROL_LABEL_RE = /пауз|воспроиз|след|пред|перемеш|повтор|добав|удалить|нравит|дизлайк|текст|подел|трансл|громк|звук|закрыть|ещё|меню|pause|play|next|prev|shuffle|repeat|like|dislike|add|remove|lyric|share|broadcast|volume|mute|close|more|menu/i;
+  var COVER_LABEL_RE = /обложк|cover|альбом|album/i;
+  function isCircular(el, rect, win) {
+    const raw = String(win.getComputedStyle?.(el)?.borderTopLeftRadius || "0").trim();
+    if (!raw) return false;
+    const val = parseFloat(raw);
+    if (!Number.isFinite(val) || val <= 0) return false;
+    if (raw.includes("%")) return val >= 45;
+    return val >= Math.min(rect.width, rect.height) * 0.45;
+  }
+  function hasBoxStyle(el, win) {
+    const cs = win.getComputedStyle?.(el);
+    if (!cs) return false;
+    const bg = String(cs.backgroundColor || "").trim().toLowerCase();
+    if (bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)" && bg !== "rgba(0,0,0,0)") return true;
+    if (parseFloat(String(cs.borderTopLeftRadius || "0")) > 0) return true;
+    if (parseFloat(String(cs.borderTopWidth || "0")) > 0) return true;
+    return false;
+  }
+  function findPlaceholderBox(titleEl, { win = window, artist = "" } = {}) {
+    if (!titleEl) return null;
+    const doc = win.document;
+    const titleRect = titleEl.getBoundingClientRect();
+    if (!titleRect || titleRect.width <= 0 || titleRect.height <= 0) return null;
+    const artistLower = typeof artist === "string" ? artist.trim().toLowerCase() : "";
+    const isCoverSlotRect = (rect) => rect && rect.width >= 32 && rect.width <= 120 && rect.height >= 32 && rect.height <= 120 && Math.abs(rect.width - rect.height) <= 10 && rect.right <= titleRect.left + 16 && titleRect.left - rect.right <= 56 && rect.bottom >= titleRect.top - 12 && rect.top <= titleRect.bottom + 36;
+    const isControlButton = (el) => {
+      const btn = el.closest?.('button, [role="button"]');
+      if (!btn || btn.contains(titleEl)) return false;
+      const label = `${btn.getAttribute?.("aria-label") || ""} ${btn.getAttribute?.("title") || ""} ${btn.getAttribute?.("data-testid") || ""}`;
+      if (COVER_LABEL_RE.test(label)) return false;
+      if (CONTROL_LABEL_RE.test(label)) return true;
+      const bRect = btn.getBoundingClientRect();
+      if (bRect && bRect.width > 0 && bRect.height > 0 && isCircular(btn, bRect, win)) return true;
+      return false;
+    };
+    const inValidContext = (row) => {
+      if (artistLower && row.textContent && row.textContent.toLowerCase().includes(artistLower)) return true;
+      for (let el = row, k = 0; el && k < 14; el = el.parentElement, k++) {
+        const tag = el.tagName;
+        if (tag === "HEADER" || tag === "FOOTER" || el.getAttribute?.("role") === "dialog") return true;
+        const cls = String(el.getAttribute?.("class") || "");
+        if (/player|lyrics|audio_page_player|top_audio/i.test(cls)) return true;
+        const cs = win.getComputedStyle?.(el);
+        if (cs && (cs.position === "fixed" || cs.position === "sticky")) return true;
+      }
+      for (let el = row, k = 0; el && k < 3; el = el.parentElement, k++) {
+        if (el.querySelector?.('input[type="range"], [role="slider"], [aria-label*="\u041F\u0430\u0443\u0437"], [aria-label*="\u0412\u043E\u0441\u043F\u0440\u043E\u0438\u0437"], [aria-label*="Pause"], [aria-label*="Play"]')) return true;
+      }
+      return false;
+    };
+    for (let row = titleEl.parentElement, i = 0; row && row !== doc?.body && row !== doc?.documentElement && i < 10; row = row.parentElement, i++) {
+      let hasLoadedCover = false;
+      for (const img of row.querySelectorAll("img")) {
+        if (img.complete && img.naturalWidth > 0 && isCoverSlotRect(img.getBoundingClientRect())) {
+          hasLoadedCover = true;
+          break;
+        }
+      }
+      if (hasLoadedCover) return null;
+      if (!inValidContext(row)) continue;
+      const candidates = [];
+      for (const svg of row.querySelectorAll("svg")) {
+        if (isControlButton(svg)) continue;
+        let bestForSvg = null;
+        for (let box = svg.parentElement, j = 0; box && box !== row && j < 7; box = box.parentElement, j++) {
+          if (box.contains(titleEl)) break;
+          if (isControlButton(box)) break;
+          const rect = box.getBoundingClientRect();
+          if (!isCoverSlotRect(rect)) continue;
+          if (isCircular(box, rect, win)) continue;
+          const imgs = box.querySelectorAll("img");
+          if ([...imgs].some((img) => img.complete && img.naturalWidth > 0)) continue;
+          const cand = {
+            box,
+            rect,
+            gap: Math.max(0, titleRect.left - rect.right),
+            area: rect.width * rect.height,
+            styled: hasBoxStyle(box, win)
+          };
+          if (!bestForSvg || cand.styled && !bestForSvg.styled || cand.styled === bestForSvg.styled && cand.area >= bestForSvg.area) {
+            bestForSvg = cand;
+          }
+        }
+        if (bestForSvg) candidates.push(bestForSvg);
+      }
+      if (candidates.length) {
+        candidates.sort((a, b) => {
+          if (Math.abs(a.gap - b.gap) > 6) return a.gap - b.gap;
+          if (a.styled !== b.styled) return a.styled ? -1 : 1;
+          return b.area - a.area;
+        });
+        return candidates[0].box;
+      }
+    }
+    return null;
+  }
+  function installPlayerCoverFix({ state: state2, win = window }) {
+    const doc = win.document;
+    if (!doc) return () => {
+    };
+    let observer = null;
+    let timer2 = 0;
+    let interval = 0;
+    const clearApplied = () => {
+      for (const el of doc.querySelectorAll("[data-fck-cover]")) {
+        el.style.backgroundImage = "";
+        el.style.backgroundSize = "";
+        el.style.backgroundPosition = "";
+        el.style.backgroundRepeat = "";
+        el.style.overflow = "";
+        delete el.dataset.fckCover;
+      }
+      for (const hidden of doc.querySelectorAll("[data-fck-hidden]")) {
+        hidden.style.opacity = "";
+        delete hidden.dataset.fckHidden;
+      }
+    };
+    const currentCover = () => {
+      let cur = null;
+      try {
+        cur = win.getAudioPlayer?.()?.getCurrentAudio?.();
+      } catch {
+        return null;
+      }
+      if (!Array.isArray(cur) || cur.length < 15) return null;
+      const title = typeof cur[3] === "string" ? cur[3].trim() : "";
+      if (!title) return null;
+      const rawArtist = typeof cur[4] === "string" ? cur[4].trim() : "";
+      const artist = rawArtist.split(/\s*(?:,|&|feat\.?)\s*/i)[0].trim();
+      const raw14 = typeof cur[14] === "string" ? cur[14] : "";
+      let url = raw14.split(",").map((s) => s.trim()).find((s) => /^https?:\/\//i.test(s)) || "";
+      if (!url && state2.synth) {
+        const synth = state2.synth.get(`${cur[1]}_${cur[0]}`);
+        if (synth?.thumb?.photo_600 && /^https?:\/\//i.test(synth.thumb.photo_600)) url = synth.thumb.photo_600;
+      }
+      if (!url || !/^https:\/\//i.test(url)) return null;
+      if (cur[1] !== SYNTH_OWNER2 && VK_COVER_HOST.test(url)) return null;
+      return { title, plainTitle: unmarked(title), artist, url };
+    };
+    const applyCover = (box, url) => {
+      if (box.dataset.fckCover !== url) {
+        box.dataset.fckCover = url;
+        box.style.backgroundImage = `url("${url.replace(/"/g, '\\"')}")`;
+        box.style.backgroundSize = "cover";
+        box.style.backgroundPosition = "center";
+        box.style.backgroundRepeat = "no-repeat";
+        box.style.overflow = "hidden";
+      }
+      for (const svg of box.querySelectorAll("svg")) {
+        if (svg.dataset.fckHidden !== "1") {
+          svg.style.opacity = "0";
+          svg.dataset.fckHidden = "1";
+        }
+      }
+      for (const img of box.querySelectorAll("img")) {
+        if ((!img.complete || img.naturalWidth === 0) && img.dataset.fckHidden !== "1") {
+          img.style.opacity = "0";
+          img.dataset.fckHidden = "1";
+        }
+      }
+    };
+    const sync = () => {
+      timer2 = 0;
+      if (!doc.body) return;
+      if (!state2.enabled) {
+        if (doc.querySelector("[data-fck-cover], [data-fck-hidden]")) clearApplied();
+        return;
+      }
+      const info = currentCover();
+      if (!info) {
+        if (doc.querySelector("[data-fck-cover], [data-fck-hidden]")) clearApplied();
+        return;
+      }
+      const active = /* @__PURE__ */ new Set();
+      const walker = doc.createTreeWalker(
+        doc.body,
+        4
+        /* SHOW_TEXT */
+      );
+      let node;
+      let steps = 0;
+      while ((node = walker.nextNode()) && steps++ < 25e3) {
+        const v = node.nodeValue ? node.nodeValue.trim() : "";
+        if (!v || v !== info.title && v !== info.plainTitle && unmarked(v) !== info.plainTitle) continue;
+        const box = findPlaceholderBox(node.parentElement, { win, artist: info.artist });
+        if (box) active.add(box);
+      }
+      for (const el of doc.querySelectorAll("[data-fck-cover]")) {
+        if (!active.has(el) || el.dataset.fckCover !== info.url) {
+          el.style.backgroundImage = "";
+          el.style.backgroundSize = "";
+          el.style.backgroundPosition = "";
+          el.style.backgroundRepeat = "";
+          el.style.overflow = "";
+          delete el.dataset.fckCover;
+          for (const hidden of el.querySelectorAll("[data-fck-hidden]")) {
+            hidden.style.opacity = "";
+            delete hidden.dataset.fckHidden;
+          }
+        }
+      }
+      for (const box of active) applyCover(box, info.url);
+    };
+    const schedule = () => {
+      if (!timer2) timer2 = setTimeout(sync, DEBOUNCE_MS);
+    };
+    const start = () => {
+      if (!doc.documentElement || typeof win.MutationObserver !== "function") return;
+      observer = new win.MutationObserver(schedule);
+      observer.observe(doc.documentElement, { childList: true, subtree: true, characterData: true });
+      interval = setInterval(sync, POLL_MS);
+      sync();
+    };
+    if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start, { once: true });
+    else start();
+    return () => {
+      if (timer2) clearTimeout(timer2);
+      if (interval) clearInterval(interval);
+      observer?.disconnect();
+      clearApplied();
+    };
+  }
+
   // src/inject/hooks.js
   var VK_HOST = /(?:^|\.)vk\.(?:ru|com)$/i;
   function absolute(url, win, onForeign) {
@@ -762,17 +1701,43 @@
     const wanted = (href) => state2.jsonRe.test(href) || href.includes("/audio") || href.includes("music");
     const foreign = probe2 ? (host, href) => probe2.foreign(host, href) : void 0;
     const sniffed = /* @__PURE__ */ new WeakSet();
+    const syncRequests = /* @__PURE__ */ new WeakSet();
+    let sniffBudget = 150;
+    let bodyBudget = 400;
+    const LYRICS_CALL = /audio\.getLyrics/;
+    const lyricsHold = (href, body) => {
+      try {
+        if (!state2.enabled || !state2.lyrics) return null;
+        const text = bodyToString(body);
+        if (LYRICS_CALL.test(href)) return state2.lyrics.prefetch(requestParams(href, text));
+        if (/batch\.call/.test(href) && text.includes("audio.getLyrics")) {
+          const reqs = batchRequests(text);
+          if (!reqs) return null;
+          const waits = [];
+          for (const one of reqs) {
+            if (one.method !== "audio.getLyrics") continue;
+            const p = state2.lyrics.prefetch(flatParams(one));
+            if (p) waits.push(p);
+          }
+          return waits.length ? Promise.all(waits) : null;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    };
     const bodies = /* @__PURE__ */ new WeakMap();
     const requestOf = (href, body) => {
       let params;
       return {
+        body,
         get params() {
           return params ??= requestParams(href, body);
         }
       };
     };
     const noteSynthetic = (href, body) => {
-      if (probe2 && state2.synth && state2.synth.size && (mentionsSynthetic(body) || mentionsSynthetic(href))) probe2.fake(href);
+      if (probe2 && state2.synth && state2.synth.size && (mentionsSynthetic(body) || mentionsSynthetic(href))) probe2.fake(href, body);
     };
     const run = (href, text, request) => {
       const before = engine2.stats;
@@ -788,9 +1753,25 @@
       try {
         const href = urls.get(this);
         if (href) {
-          if (typeof body === "string" || body && Object.prototype.toString.call(body) === "[object URLSearchParams]") bodies.set(this, body);
-          noteSynthetic(href, typeof body === "string" ? body : "");
-          if (state2.debug && probe2) probe2.body(href, body);
+          const bodyStr = bodyToString(body);
+          if (bodyStr) bodies.set(this, bodyStr);
+          noteSynthetic(href, bodyStr);
+          if (state2.debug && probe2 && bodyBudget > 0) {
+            bodyBudget--;
+            probe2.body(href, bodyStr);
+          }
+          const hold = syncRequests.has(this) ? null : lyricsHold(href, bodyStr);
+          if (hold) {
+            const self = this;
+            const args = arguments;
+            hold.then(() => {
+              try {
+                originalSend.apply(self, args);
+              } catch {
+              }
+            });
+            return void 0;
+          }
         }
       } catch {
       }
@@ -801,6 +1782,7 @@
       if (href) probe2?.seen(href, wanted(href));
       if (href) urls.set(this, href);
       else urls.delete(this);
+      if (rest[0] === false) syncRequests.add(this);
       return originalOpen.call(this, method, url, ...rest);
     };
     for (const prop of ["responseText", "response"]) {
@@ -816,8 +1798,9 @@
           const href = urls.get(this);
           if (!href) return value;
           if (!wanted(href)) {
-            if (state2.debug && probe2 && !sniffed.has(this)) {
+            if (state2.debug && probe2 && !sniffed.has(this) && sniffBudget > 0) {
               sniffed.add(this);
+              sniffBudget--;
               try {
                 probe2.sniff(href, value);
               } catch {
@@ -838,7 +1821,7 @@
               engine2.json(value, href, requestOf(href, bodies.get(this)));
             }
           } catch (error) {
-            if (state2.debug) console.warn("[FckCensor VK] XHR transform failed", error);
+            if (state2.verbose) console.warn("[FckCensor VK] XHR transform failed", error);
           }
           return value;
         }
@@ -846,27 +1829,33 @@
     }
     if (typeof originalFetch === "function") {
       win.fetch = function(input, init) {
-        const promise = originalFetch.apply(this, arguments);
         let href = null;
         try {
           href = absolute(typeof input === "string" || input instanceof win.URL ? input : input && input.url, win, foreign);
         } catch {
           href = null;
         }
+        const bodyStr = href ? bodyToString(init && init.body) : "";
+        const hold = href ? lyricsHold(href, bodyStr) : null;
+        const self = this;
+        const args = arguments;
+        const promise = hold ? hold.then(() => originalFetch.apply(self, args)) : originalFetch.apply(this, arguments);
         if (href) probe2?.seen(href, wanted(href));
         if (href) {
           try {
-            noteSynthetic(href, init && typeof init.body === "string" ? init.body : "");
+            noteSynthetic(href, bodyStr);
           } catch {
           }
         }
-        if (href && state2.debug && probe2) {
+        if (href && state2.debug && probe2 && bodyBudget > 0) {
           try {
-            probe2.body(href, init && init.body);
+            bodyBudget--;
+            probe2.body(href, bodyStr);
           } catch {
           }
         }
-        if (href && !wanted(href) && state2.debug && probe2) {
+        if (href && !wanted(href) && state2.debug && probe2 && sniffBudget > 0) {
+          sniffBudget--;
           promise.then((r) => r.clone().text()).then((t) => probe2.sniff(href, t)).catch(() => {
           });
         }
@@ -876,7 +1865,7 @@
             const type = response.headers.get("content-type") || "";
             if (type && !/json|text|javascript|html/i.test(type)) return response;
             const text = await response.clone().text();
-            const out = run(href, text, requestOf(href, init && init.body));
+            const out = run(href, text, requestOf(href, bodyStr));
             if (out === text) return response;
             const headers = new Headers(response.headers);
             headers.delete("content-length");
@@ -888,7 +1877,7 @@
             }
             return copy;
           } catch (error) {
-            if (state2.debug) console.warn("[FckCensor VK] fetch transform failed", error);
+            if (state2.verbose) console.warn("[FckCensor VK] fetch transform failed", error);
             return response;
           }
         });
@@ -902,6 +1891,103 @@
     };
   }
 
+  // src/inject/lyrics.js
+  var KNOWN_LIMIT = 4e3;
+  var HOLD_MS = 6e3;
+  function createLyrics({ state: state2, load }) {
+    const known = /* @__PURE__ */ new Map();
+    const byTrackId = /* @__PURE__ */ new Map();
+    const cache = /* @__PURE__ */ new Map();
+    const metaCache = /* @__PURE__ */ new Map();
+    const lastTrace = /* @__PURE__ */ new Map();
+    const pending2 = /* @__PURE__ */ new Map();
+    const warm = (cacheKey, query) => {
+      if (cache.has(cacheKey)) return Promise.resolve(cache.get(cacheKey));
+      let p = pending2.get(cacheKey);
+      if (!p) {
+        p = Promise.race([load(query), new Promise((resolve) => setTimeout(() => resolve({ lines: null, timestamps: [], source: "", trace: "page-timeout" }), HOLD_MS))]).then((res) => {
+          pending2.delete(cacheKey);
+          const lines = Array.isArray(res) ? res : res && Array.isArray(res.lines) ? res.lines : [];
+          const timestamps = !Array.isArray(res) && res && Array.isArray(res.timestamps) ? res.timestamps : [];
+          const source = !Array.isArray(res) && res && typeof res.source === "string" ? res.source : "";
+          const trace = !Array.isArray(res) && res && typeof res.trace === "string" ? res.trace : "";
+          if (trace) lastTrace.set(cacheKey, trace);
+          const ok = lines.length ? lines : [];
+          if (ok.length) {
+            cache.set(cacheKey, ok);
+            metaCache.set(cacheKey, { source, trace, timestamps });
+          }
+          return ok;
+        }).catch(() => {
+          pending2.delete(cacheKey);
+          lastTrace.set(cacheKey, "page-err");
+          return [];
+        });
+        pending2.set(cacheKey, p);
+      }
+      return p;
+    };
+    return {
+      /** A track went by in a response of VK: remember what VK called it. */
+      note(key, title, artist, duration, trackId) {
+        if (typeof key !== "string") return;
+        const cleanTitle = unmarked(title);
+        known.delete(key);
+        known.set(key, [cleanTitle, artist, duration]);
+        if (trackId !== void 0 && trackId !== null) byTrackId.set(String(trackId), key);
+        if (known.size > KNOWN_LIMIT) {
+          known.delete(known.keys().next().value);
+          if (byTrackId.size > KNOWN_LIMIT * 2) byTrackId.clear();
+        }
+      },
+      /** The request's parameters -> { key, url, title, artist, duration, known, cacheKey }. */
+      find(params) {
+        const { keys, numbers } = lyricCandidates(params);
+        let key = keys.find((k) => known.has(k));
+        if (!key) {
+          for (const n of numbers) if (byTrackId.has(n)) key = byTrackId.get(n);
+        }
+        let meta = key ? known.get(key) : null;
+        if (!meta && state2.synth && state2.synth.size) {
+          const sKey = keys.find((k) => state2.synth.has(k));
+          if (sKey) {
+            const tr = state2.synth.get(sKey);
+            key = sKey;
+            meta = [unmarked(tr.title), tr.artist, Number(tr.duration) || 0];
+          }
+        }
+        if (!meta) return { key: "", url: "", title: "", artist: "", duration: 0, known: false, cacheKey: "" };
+        const [title, artist, duration] = meta;
+        const names = state2.names;
+        const url = names && typeof names.lyricsFor === "function" ? names.lyricsFor(title, artist, duration) || "" : "";
+        const cacheKey = url || (title && artist ? `lrclib:${artist}\0${title}` : "");
+        return { key, url, title, artist, duration: Number(duration) || 0, known: true, cacheKey };
+      },
+      /** Lines that are already here for this request, or undefined. */
+      linesFor(params) {
+        const hit = this.find(params);
+        return hit.cacheKey && cache.has(hit.cacheKey) ? cache.get(hit.cacheKey) : void 0;
+      },
+      /** Source/trace metadata for the last lookup of this request's track. */
+      metaFor(params) {
+        const hit = this.find(params);
+        if (!hit.cacheKey) return null;
+        if (metaCache.has(hit.cacheKey)) return metaCache.get(hit.cacheKey);
+        return lastTrace.has(hit.cacheKey) ? { source: "", trace: lastTrace.get(hit.cacheKey), timestamps: [] } : null;
+      },
+      /** A promise for the lines of the request's track when they still have to be fetched, else null (nothing to wait for). */
+      prefetch(params) {
+        const hit = this.find(params);
+        if (!hit.cacheKey || cache.has(hit.cacheKey)) return null;
+        if (!hit.url && (!hit.title || !hit.artist)) return null;
+        return warm(hit.cacheKey, { url: hit.url, title: hit.title, artist: hit.artist, duration: hit.duration });
+      },
+      get size() {
+        return known.size;
+      }
+    };
+  }
+
   // src/inject/probe.js
   var MAX_ENDPOINTS = 80;
   var MAX_SNIFF_BYTES = 8e6;
@@ -909,7 +1995,7 @@
   function maskPath(href) {
     try {
       const u = new URL(href, "https://x.invalid");
-      const path = u.pathname.split("/").map((seg) => /^\d+$/.test(seg) ? "#" : seg.length >= 16 && /[a-z]/i.test(seg) && /\d/.test(seg) && !seg.includes(".") ? "*" : seg).join("/");
+      const path = u.pathname.split("/").map((seg) => /^\d+$/.test(seg) ? "#" : seg.length >= 16 && /[a-z]/i.test(seg) && /\d/.test(seg) && !seg.includes(".") ? "*" : seg.replace(/\d{6,}/g, "#")).join("/");
       const act = u.searchParams.get("act");
       return `${u.hostname}${path}${act && /^[\w-]{1,30}$/.test(act) ? `?act=${act}` : ""}`;
     } catch {
@@ -1010,7 +2096,7 @@
     while ((node = walker.nextNode()) && steps++ < 2e4) {
       if (node.nodeValue && node.nodeValue.trim() === title && node.parentElement) {
         const parts = [];
-        for (let el = node.parentElement, i = 0; el && i < 7; el = el.parentElement, i++) {
+        for (let el = node.parentElement, i = 0; el && i < 10; el = el.parentElement, i++) {
           const cs = win.getComputedStyle(el);
           const classes = String(el.getAttribute("class") || "").split(/\s+/).filter(Boolean).slice(0, 4).join(".").slice(0, 90);
           const extra = [];
@@ -1022,7 +2108,7 @@
         }
         const pics = [];
         let rowEl = node.parentElement;
-        for (let i = 0; i < 6 && rowEl.parentElement && !rowEl.querySelector('img, [style*="background-image"]'); i++) rowEl = rowEl.parentElement;
+        for (let i = 0; i < 10 && rowEl.parentElement && !rowEl.querySelector('img, [style*="background-image"]'); i++) rowEl = rowEl.parentElement;
         const hostOf = (u) => {
           try {
             return new URL(u, win.location.href).hostname.replace(/\d+/g, "#");
@@ -1112,6 +2198,30 @@
     const fakeRequests = /* @__PURE__ */ new Map();
     const hlsSlots = /* @__PURE__ */ new Map();
     const arrayMisses = /* @__PURE__ */ new Map();
+    const answers = /* @__PURE__ */ new Map();
+    const coverHosts = /* @__PURE__ */ new Map();
+    const brokenImages = /* @__PURE__ */ new Map();
+    const hostOf = (address) => {
+      try {
+        return new URL(address, win.location?.href).hostname.replace(/\d+/g, "#");
+      } catch {
+        return "";
+      }
+    };
+    try {
+      win.document?.addEventListener(
+        "error",
+        (e) => {
+          const el = e.target;
+          if (!el || el.tagName !== "IMG") return;
+          const key = `${hostOf(el.currentSrc || el.src)}${el.crossOrigin != null ? " (crossorigin)" : ""}`;
+          if (brokenImages.size < 12 || brokenImages.has(key)) brokenImages.set(key, (brokenImages.get(key) || 0) + 1);
+        },
+        true
+      );
+    } catch {
+    }
+    const lyricNotes = /* @__PURE__ */ new Map();
     const nameMisses = /* @__PURE__ */ new Map();
     const entry = (key) => {
       let e = endpoints.get(key);
@@ -1145,18 +2255,46 @@
           if (methods.length < 25 && !methods.includes(m[1])) methods.push(m[1]);
         }
       },
+      /** A cover was put on a track: see once per host whether the page can load such pictures. */
+      cover(address) {
+        const host = hostOf(address);
+        if (!host || coverHosts.has(host) || coverHosts.size >= 6 || typeof win.Image !== "function") return;
+        const result = { plain: "\u0436\u0434\u0451\u043C", cors: "\u0436\u0434\u0451\u043C" };
+        coverHosts.set(host, result);
+        for (const [name, mode] of [["plain", null], ["cors", "anonymous"]]) {
+          const image = new win.Image();
+          if (mode) image.crossOrigin = mode;
+          image.onload = () => result[name] = "\u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0430\u0441\u044C";
+          image.onerror = () => result[name] = "\u041D\u0415 \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u043B\u0430\u0441\u044C";
+          image.src = address;
+        }
+      },
       /** Tracks added to an artist list. */
       inserted(n) {
         insertedTotal += n;
       },
       /** Adding tracks to an answer was considered: the outcome (added N, or why not). */
-      insertNote(href, text) {
-        const k = maskPath(href);
+      insertNote(href, text, kind) {
+        const k = maskPath(href) + (kind ? ` (${kind})` : "");
         if (insertNotes.size < 12 || insertNotes.has(k)) insertNotes.set(k, text);
       },
+      /** A request about something added: answered here, or left to VK because the method is not known. */
+      answered(method, params, done) {
+        const k = `${method} ${paramShapes(params)} -> ${done ? "\u043E\u0442\u0432\u0435\u0447\u0435\u043D\u043E" : "\u043D\u0435 \u0443\u043C\u0435\u044E \u043E\u0442\u0432\u0435\u0447\u0430\u0442\u044C"}`;
+        if (answers.size < 20 || answers.has(k)) answers.set(k, (answers.get(k) || 0) + 1);
+      },
+      /** A request for the lyrics of a track (parameter names and the shape of their values only). */
+      lyrics(note2) {
+        const k = `${note2.params} | ${note2.action}`;
+        const old = lyricNotes.get(k);
+        if (old) old.n++;
+        else if (lyricNotes.size < 10) lyricNotes.set(k, { ...note2, n: 1 });
+      },
       /** A request that mentions an added track (the player asked VK about one): path only. */
-      fake(href) {
-        const k = maskPath(href);
+      fake(href, body) {
+        const text = typeof body === "string" ? body : body && typeof body.toString === "function" && Object.prototype.toString.call(body) === "[object URLSearchParams]" ? body.toString() : "";
+        const methods = [...new Set([...text.matchAll(/(?:"|%22)method(?:"|%22)(?::|%3A)(?:"|%22)([A-Za-z]+\.[A-Za-z]+)/g)].map((m) => m[1]))].slice(0, 8);
+        const k = [maskPath(href), methods.length ? `[${methods.join(", ")}]` : "", paramShapes(requestParams(href, text))].filter(Boolean).join(" ");
         if (fakeRequests.size < 20 || fakeRequests.has(k)) fakeRequests.set(k, (fakeRequests.get(k) || 0) + 1);
       },
       /** A title VK masks with asterisks (track or album): note it and whether the list gave the real one back. */
@@ -1231,15 +2369,25 @@
       /** Diagnostic mode: structure (names and types only) of a response we parsed. */
       shape(href, text) {
         const e = entry(maskPath(href));
-        if (!e || e.shape || e.shapeTried || typeof text !== "string" || text.length > MAX_SNIFF_BYTES) return;
-        e.shapeTried = true;
+        if (!e || typeof text !== "string" || text.length > MAX_SNIFF_BYTES) return;
+        e.shapeTries = (e.shapeTries || 0) + 1;
+        if (e.shapeTries > 12 || (e.shapes || []).length >= 4) return;
         try {
           const value = JSON.parse(text.replace(/^\s*<!--/, "").replace(/^<!json>/, ""));
-          const out = JSON.stringify(shapeOf(value));
-          e.shape = out.length > 4500 ? `${out.slice(0, 4500)}\u2026` : out;
           const blocks = describeBlocks(value);
-          if (blocks) e.blocks = blocks;
-          const streams = findStreams(value);
+          const hasItems = Array.isArray(value?.payload?.[1]?.[0]) ? `|n=${value.payload[1][0].length > 0 ? 1 : 0}` : "";
+          const signature = `${Object.keys(value && typeof value === "object" ? value.response || value : {}).slice(0, 30).join(",")}|${blocks || ""}${hasItems}`.slice(0, 600);
+          e.sigs ??= [];
+          if (e.sigs.includes(signature)) return;
+          e.sigs.push(signature);
+          const out = JSON.stringify(shapeOf(value));
+          const shape2 = out.length > 4500 ? `${out.slice(0, 4500)}\u2026` : out;
+          (e.shapes ??= []).push({ shape: shape2, blocks });
+          if (!e.shape) {
+            e.shape = shape2;
+            if (blocks) e.blocks = blocks;
+          }
+          const streams = !e.streams && findStreams(value);
           if (streams) {
             const counts = /* @__PURE__ */ new Map();
             for (const x of streams.slice(0, 20)) {
@@ -1305,7 +2453,7 @@
       arrayItem(item, ix, matched) {
         try {
           for (const i of playlistSlotIndexes(item, ix)) {
-            if (!hlsSlots.has(i)) hlsSlots.set(i, String(item[i]).replace(/[A-Za-z0-9_-]{8,}/g, "*").slice(0, 90));
+            if (!hlsSlots.has(i)) hlsSlots.set(i, String(item[i]).replace(/https?:(?:\\?\/){2}[^"'\s]*/g, "<\u0430\u0434\u0440\u0435\u0441>").replace(/\d+/g, "#").replace(/[A-Za-z0-9_-]{8,}/g, "*").slice(0, 90));
           }
           const names = state2.names;
           if (matched || !names || typeof names.forArtist !== "function" || arrayMisses.size >= 12) return;
@@ -1348,7 +2496,7 @@
         const audioEls = win.document ? [...win.document.querySelectorAll("audio")] : [];
         return {
           page: `${win.location.hostname}${maskPath(win.location.href).replace(/^[^/]*/, "")}`,
-          state: { enabled: state2.enabled, debug: state2.debug, patches: state2.patches.size, names: state2.names ? state2.names.size : 0, jsonPattern: state2.jsonRe.source },
+          state: { enabled: state2.enabled, patches: state2.patches.size, names: state2.names ? state2.names.size : 0, jsonPattern: state2.jsonRe.source },
           dataAudioElements: rows.length,
           audioElements: audioEls.map((a) => a.currentSrc ? `${a.currentSrc.split(":")[0]}: ${maskPath(a.currentSrc)}` : "no src").slice(0, 5),
           mediaRequests: resources,
@@ -1385,7 +2533,59 @@
           })(),
           inserted: insertedTotal,
           insertNotes: Object.fromEntries(insertNotes),
-          fakeRequests: Object.fromEntries(fakeRequests)
+          fakeRequests: Object.fromEntries(fakeRequests),
+          lyrics: [...lyricNotes.values()],
+          answers: Object.fromEntries(answers),
+          covers: Object.fromEntries(coverHosts),
+          brokenImages: Object.fromEntries(brokenImages),
+          player: (() => {
+            let current = null;
+            let cur14Parts = 0;
+            let audioObj = null;
+            let fckCoverApplied = 0;
+            const dom = [];
+            let cur = null;
+            try {
+              cur = win.getAudioPlayer?.()?.getCurrentAudio?.();
+              if (cur && typeof cur === "object") {
+                const s = JSON.stringify(shapeOf(cur));
+                current = s.length > 1200 ? `${s.slice(0, 1200)}\u2026` : s;
+                cur14Parts = typeof cur[14] === "string" && cur[14] ? cur[14].split(",").filter(Boolean).length : 0;
+                try {
+                  const o = win.AudioUtils?.audioTupleToAudioObject?.(cur);
+                  if (o && typeof o === "object") {
+                    audioObj = { coverUrl_s: urlKind(o.coverUrl_s), coverUrl_p: urlKind(o.coverUrl_p), hasThumb: !!o.thumb };
+                  }
+                } catch {
+                }
+              }
+            } catch {
+            }
+            try {
+              fckCoverApplied = win.document?.querySelectorAll?.("[data-fck-cover]")?.length || 0;
+              const seenEls = /* @__PURE__ */ new Set();
+              const sel = '.top_audio_player_img, .audio_page_player_cover, [class*="AudioPlayer"] img, [class*="audio_player"] img';
+              for (const el of win.document?.querySelectorAll(sel) || []) {
+                if (seenEls.has(el) || dom.length >= 4) continue;
+                seenEls.add(el);
+                const cls = String(el.getAttribute("class") || "").split(/\s+/).filter(Boolean).slice(0, 3).join(".").slice(0, 60);
+                if (el.tagName === "IMG") {
+                  const h = hostOf(el.currentSrc || el.src || "");
+                  dom.push(`img${cls ? `.${cls}` : ""}: ${h || "\u0431\u0435\u0437 src"} ${el.naturalWidth || 0}x${el.naturalHeight || 0}`);
+                } else {
+                  const m = /url\(["']?([^"')]+)/.exec(el.getAttribute("style") || "");
+                  const h = m ? hostOf(m[1]) : "";
+                  dom.push(`${el.tagName.toLowerCase()}${cls ? `.${cls}` : ""}: bg ${h || "\u043D\u0435\u0442"}`);
+                }
+              }
+              if (Array.isArray(cur) && typeof cur[3] === "string" && cur[3]) {
+                const rowDesc = describeRow(win, cur[3]);
+                if (rowDesc) dom.push(`row: ${rowDesc}`);
+              }
+            } catch {
+            }
+            return current || dom.length || fckCoverApplied ? { current, cur14Parts, audioObj, fckCoverApplied, dom } : null;
+          })()
         };
       }
     };
@@ -1394,7 +2594,9 @@
   // src/inject/index.js
   var state = {
     enabled: true,
-    debug: false,
+    debug: true,
+    // collecting the data of the report is always on (it is cheap and capped); console messages need `verbose`
+    verbose: false,
     ix: DEFAULT_INDEX,
     jsonRe: /audio|music|al_|catalog|playlist|mix|batch\.call/i,
     patches: /* @__PURE__ */ new Map(),
@@ -1402,10 +2604,39 @@
     // name index for lists keyed by Yandex ids
     insert: false,
     // add tracks the list knows but VK does not show to artist lists
-    synth: /* @__PURE__ */ new Map()
+    mark: true,
+    // a sign after the title of replaced tracks
+    synth: /* @__PURE__ */ new Map(),
     // the added tracks by key
+    lyrics: null
+    // which track a lyrics request is about, and the lines of the list for it
   };
   var probe = createProbe({ state });
+  var lyricWaiters = /* @__PURE__ */ new Map();
+  var lyricSeq = 0;
+  function loadLyrics(query) {
+    return new Promise((resolve) => {
+      const id = ++lyricSeq;
+      const timer2 = setTimeout(() => {
+        lyricWaiters.delete(id);
+        resolve({ lines: null, source: "", trace: "page-timeout" });
+      }, 6e3);
+      lyricWaiters.set(id, (answer) => {
+        clearTimeout(timer2);
+        resolve(answer);
+      });
+      const q = typeof query === "string" ? { url: query } : query && typeof query === "object" ? query : {};
+      emit(document, EVT_TO_EXT, {
+        t: "lyrics",
+        id,
+        url: typeof q.url === "string" ? q.url : "",
+        title: typeof q.title === "string" ? q.title : "",
+        artist: typeof q.artist === "string" ? q.artist : "",
+        duration: Number(q.duration) || 0
+      });
+    });
+  }
+  state.lyrics = createLyrics({ state, load: loadLyrics });
   var pending = /* @__PURE__ */ new Map();
   var sent = /* @__PURE__ */ new Set();
   var timer = 0;
@@ -1423,8 +2654,9 @@
     pending.set(key, [key, String(title).slice(0, 200), String(artist).slice(0, 200)]);
     if (!timer) timer = setTimeout(flushSeen, 500);
   }
-  var engine = createEngine(state, { onSeen, log: (...args) => console.log("[FckCensor VK]", ...args), onNameMiss: (...args) => probe.nameMiss(...args), onPatched: (...args) => probe.patched(...args), onObjectSeen: (o, matched) => probe.object(o, matched), onInserted: (n) => probe.inserted(n), onMaskedAlbum: (title, artist, count, ok) => probe.maskedTitle("\u0430\u043B\u044C\u0431\u043E\u043C/\u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442", title, artist, 0, ok), onInsertNote: (url, text) => probe.insertNote(url, text), onArrayItem: (item, ix, matched) => probe.arrayItem(item, ix, matched) });
+  var engine = createEngine(state, { onSeen, log: (...args) => console.log("[FckCensor VK]", ...args), onNameMiss: (...args) => probe.nameMiss(...args), onPatched: (...args) => probe.patched(...args), onObjectSeen: (o, matched) => probe.object(o, matched), onInserted: (n) => probe.inserted(n), onMaskedAlbum: (title, artist, count, ok) => probe.maskedTitle("\u0430\u043B\u044C\u0431\u043E\u043C/\u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442", title, artist, 0, ok), onInsertNote: (url, text, kind) => probe.insertNote(url, text, kind), onArrayItem: (item, ix, matched) => probe.arrayItem(item, ix, matched), onTrack: (...args) => state.lyrics.note(...args), onLyrics: (note) => probe.lyrics(note), onAnswer: (method, params, done) => probe.answered(method, params, done), onCover: (url) => probe.cover(url) });
   installHooks({ state, engine, probe });
+  installPlayerCoverFix({ state });
   function regexFrom(pattern) {
     try {
       return new RegExp(pattern, "i");
@@ -1436,9 +2668,9 @@
     if (document.readyState === "loading") return;
     try {
       const n = engine.attributes(document);
-      if (state.debug && n) console.log(`[FckCensor VK] patched ${n} server-rendered rows`);
+      if (state.verbose && n) console.log(`[FckCensor VK] patched ${n} server-rendered rows`);
     } catch (error) {
-      if (state.debug) console.warn("[FckCensor VK] row patch failed", error);
+      if (state.verbose) console.warn("[FckCensor VK] row patch failed", error);
     }
   }
   document.addEventListener("DOMContentLoaded", patchServerRenderedRows);
@@ -1446,17 +2678,29 @@
     if (message.t === "init") {
       const cfg = message.cfg || {};
       state.enabled = cfg.enabled !== false;
-      state.debug = cfg.debug === true;
+      state.debug = cfg.debug !== false;
+      state.verbose = cfg.verbose === true;
       state.insert = cfg.insert !== false;
+      state.mark = cfg.mark !== false;
       if (state.debug) probe.watchMedia();
       state.ix = { ...DEFAULT_INDEX, ...cfg.ix || {} };
       state.jsonRe = regexFrom(cfg.jsonPattern);
       state.patches = new Map(Array.isArray(message.entries) ? message.entries : []);
       state.names = Array.isArray(message.names) && message.names.length ? createNameIndex(message.names) : null;
-      if (state.debug) console.log(`[FckCensor VK] init: ${state.patches.size} overrides, ${state.names ? state.names.size : 0} names, enabled=${state.enabled}`);
+      if (state.verbose) console.log(`[FckCensor VK] init: ${state.patches.size} overrides, ${state.names ? state.names.size : 0} names, enabled=${state.enabled}`);
       patchServerRenderedRows();
     } else if (message.t === "report-request") {
       emit(document, EVT_TO_EXT, { t: "report", id: message.id, data: { ...probe.snapshot(), engine: engine.stats } });
+    } else if (message.t === "lyrics") {
+      const waiter = lyricWaiters.get(message.id);
+      if (waiter) {
+        lyricWaiters.delete(message.id);
+        const lines = Array.isArray(message.lines) ? message.lines.filter((l) => typeof l === "string").slice(0, 600) : null;
+        const timestamps = Array.isArray(message.timestamps) ? message.timestamps.filter((t) => t && Number.isFinite(Number(t.begin)) && Number.isFinite(Number(t.end)) && typeof t.line === "string").slice(0, 600).map((t) => ({ begin: Math.max(0, Math.round(Number(t.begin))), end: Math.max(0, Math.round(Number(t.end))), line: t.line.slice(0, 400) })) : [];
+        const source = typeof message.source === "string" ? message.source : "";
+        const trace = typeof message.trace === "string" ? message.trace : "";
+        waiter({ lines, timestamps, source, trace });
+      }
     } else if (message.t === "delta") {
       for (const [key, patch] of message.set || []) state.patches.set(key, patch);
       for (const key of message.del || []) state.patches.delete(key);

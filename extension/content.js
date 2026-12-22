@@ -189,13 +189,15 @@
     enabled: true,
     lite: false,
     // lite mode: only audio replacement, no text/cover overrides
-    debug: false,
-    // verbose console diagnostics in the VK tab
+    verbose: false,
+    // messages in the console of the VK tab (no switch in the popup; the report is always as detailed as it can be)
     listUrl: "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/list_v2.json",
     // community list of FckCensor (see src/core/list.js for the formats); empty = own replacements only
     refreshHours: 6,
     nameMatch: true,
     // recognise tracks of FckCensor-style lists by artist + title
+    markReplaced: true,
+    // a sign after the title of replaced tracks
     insertTracks: true,
     // add the list's tracks that VK does not show to an artist's track list
     yandexToken: "",
@@ -203,13 +205,13 @@
     adapter: Object.freeze({
       escapeText: true,
       // legacy VK renders titles with innerHTML, so overrides are HTML-escaped
-      jsonPattern: "audio|music|al_|catalog|playlist|mix|batch\\.call",
+      jsonPattern: "audio|music|al_|catalog|playlist|mix|batch\\.call|lyric",
       // only responses whose URL matches are parsed as JSON (batch.call carries the track lists of albums and VK Mix)
       index: {}
       // overrides for positions in VK's audio item array, e.g. {"title": 3}
     })
   });
-  var OLD_DEFAULT_PATTERNS = /* @__PURE__ */ new Set(["audio|music|al_", "audio|music|al_|catalog|playlist|mix"]);
+  var OLD_DEFAULT_PATTERNS = /* @__PURE__ */ new Set(["audio|music|al_", "audio|music|al_|catalog|playlist|mix", "audio|music|al_|catalog|playlist|mix|batch\\.call"]);
   var INDEX_KEYS = Object.keys(DEFAULT_INDEX);
   function cleanToken(raw) {
     if (typeof raw !== "string") return "";
@@ -234,9 +236,10 @@
     return {
       enabled: r.enabled !== false,
       lite: r.lite === true,
-      debug: r.debug === true,
+      verbose: r.verbose === true,
       listUrl: typeof r.listUrl === "string" ? r.listUrl ? safeUrl(r.listUrl) || "" : "" : DEFAULT_SETTINGS.listUrl,
       nameMatch: r.nameMatch !== false,
+      markReplaced: r.markReplaced !== false,
       insertTracks: r.insertTracks !== false,
       yandexToken: cleanToken(r.yandexToken),
       refreshHours: Number.isFinite(hours) ? Math.min(168, Math.max(1, Math.round(hours))) : DEFAULT_SETTINGS.refreshHours,
@@ -258,7 +261,7 @@
   }
   var effectiveIndex = (settings2) => ({ ...DEFAULT_INDEX, ...settings2.adapter.index });
   function pageConfig(settings2) {
-    return { enabled: settings2.enabled, debug: settings2.debug, insert: settings2.insertTracks, ix: effectiveIndex(settings2), jsonPattern: settings2.adapter.jsonPattern };
+    return { enabled: settings2.enabled, debug: true, verbose: settings2.verbose, insert: settings2.insertTracks, mark: settings2.markReplaced, ix: effectiveIndex(settings2), jsonPattern: settings2.adapter.jsonPattern };
   }
 
   // src/content/db.js
@@ -403,6 +406,37 @@
         return { imported, rejected };
       }
     };
+  }
+
+  // src/core/update.js
+  var UPDATE_REPO = "vampirelol1/F_ckCencorVK";
+
+  // src/core/issue.js
+  var clip = (text, n) => String(text ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, n);
+  function censorshipIssueUrl(t, repo = UPDATE_REPO) {
+    const who = clip(t.artist, 120);
+    const name = clip(t.title, 160);
+    const head = [who, name].filter(Boolean).join(" \u2014 ") || t.key;
+    const body = [
+      "### \u0422\u0440\u0435\u043A \u0432 \u0412\u041A",
+      `${head}`,
+      `\u0421\u0441\u044B\u043B\u043A\u0430: https://vk.ru/audio${t.key}`,
+      `ID: \`${t.key}\``,
+      "",
+      "### \u0427\u0442\u043E \u043D\u0435 \u0442\u0430\u043A (\u043E\u0441\u0442\u0430\u0432\u044C\u0442\u0435 \u043D\u0443\u0436\u043D\u043E\u0435)",
+      "- \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u0435 \u0437\u0430\u043A\u0440\u044B\u0442\u043E \u0437\u0432\u0451\u0437\u0434\u043E\u0447\u043A\u0430\u043C\u0438",
+      "- \u0437\u0432\u0443\u043A \u0441 \u0431\u043B\u044E\u0440\u043E\u043C (\u0446\u0435\u043D\u0437\u0443\u0440\u043D\u0430\u044F \u0432\u0435\u0440\u0441\u0438\u044F)",
+      "- \u0442\u0440\u0435\u043A \u0441\u0435\u0440\u044B\u0439, \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u0435\u043D",
+      "",
+      "### \u041D\u043E\u0440\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u0432\u0435\u0440\u0441\u0438\u044F (\u043F\u043E \u0432\u043E\u0437\u043C\u043E\u0436\u043D\u043E\u0441\u0442\u0438)",
+      "\u0421\u0441\u044B\u043B\u043A\u0430 \u043D\u0430 \u0442\u0440\u0435\u043A \u0432 \u042F\u043D\u0434\u0435\u043A\u0441 \u041C\u0443\u0437\u044B\u043A\u0435 \u0438\u043B\u0438 \u043F\u0440\u044F\u043C\u0430\u044F https-\u0441\u0441\u044B\u043B\u043A\u0430 \u043D\u0430 \u0444\u0430\u0439\u043B:",
+      "",
+      "",
+      "### \u0421\u043B\u0443\u0436\u0435\u0431\u043D\u043E\u0435",
+      `\u0412\u0435\u0440\u0441\u0438\u044F \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044F: ${clip(t.version, 20) || "?"}; \u0432 \u043E\u0431\u0449\u0435\u043C \u0441\u043F\u0438\u0441\u043A\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C: ${t.inList ? "\u0434\u0430" : "\u043D\u0435\u0442"}`
+    ].join("\n");
+    const params = new URLSearchParams({ title: `\u0426\u0435\u043D\u0437\u0443\u0440\u0430: ${head}`.slice(0, 200), body });
+    return `https://github.com/${repo}/issues/new?${params.toString()}`;
   }
 
   // src/content/editor.js
@@ -631,6 +665,21 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
         fill();
         say("\u041F\u043E\u0434\u043C\u0435\u043D\u0430 \u0443\u0434\u0430\u043B\u0435\u043D\u0430, \u0442\u0440\u0435\u043A \u0432\u0435\u0440\u043D\u0443\u043B\u0441\u044F \u043A \u043E\u0440\u0438\u0433\u0438\u043D\u0430\u043B\u0443.", "ok");
       });
+      const report = h("button", {}, "\u0421\u043E\u043E\u0431\u0449\u0438\u0442\u044C \u043E \u0446\u0435\u043D\u0437\u0443\u0440\u0435");
+      report.addEventListener("click", () => {
+        const key = parseTrackRef(keyInput.value);
+        if (!key) return say("\u0423\u043A\u0430\u0436\u0438\u0442\u0435 ID \u0442\u0440\u0435\u043A\u0430 (\u0432\u0438\u0434 -2001_456) \u0438\u043B\u0438 \u0441\u0441\u044B\u043B\u043A\u0443 \u043D\u0430 \u043D\u0435\u0433\u043E.", "err");
+        const seen2 = getSeen().find((x) => x.key === key);
+        const link = censorshipIssueUrl({
+          key,
+          title: seen2 ? decodeEntities(seen2.title) : title.value,
+          artist: seen2 ? decodeEntities(seen2.artist) : artist.value,
+          inList: !!store2.getRemote(key),
+          version: chrome.runtime.getManifest().version
+        });
+        window.open(link, "_blank", "noopener");
+        say("\u041E\u0442\u043A\u0440\u044B\u0442\u0430 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430 GitHub \u0441 \u0433\u043E\u0442\u043E\u0432\u043E\u0439 \u0437\u0430\u044F\u0432\u043A\u043E\u0439: \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0442\u0435\u043A\u0441\u0442 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xABSubmit new issue\xBB (\u043D\u0443\u0436\u0435\u043D \u0432\u0445\u043E\u0434 \u0432 GitHub).", "ok");
+      });
       queueMicrotask(fill);
       return h(
         "section",
@@ -647,6 +696,8 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
         h("label", {}, "\u0414\u043B\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u044C, \u0441\u0435\u043A", duration),
         h("label", {}, h("span", {}, ignore, "\u041D\u0435 \u043F\u0440\u0438\u043C\u0435\u043D\u044F\u0442\u044C \u043F\u043E\u0434\u043C\u0435\u043D\u0443 \u0438\u0437 \u043E\u0431\u0449\u0435\u0433\u043E \u0441\u043F\u0438\u0441\u043A\u0430 \u0434\u043B\u044F \u044D\u0442\u043E\u0433\u043E \u0442\u0440\u0435\u043A\u0430")),
         h("div", { class: "row" }, save, del),
+        h("div", { class: "row" }, report),
+        h("div", { class: "hint" }, "\u041D\u0435 \u043D\u0430\u0448\u043B\u0438 \u0437\u0430\u043C\u0435\u043D\u0443 \u043A \u0442\u0440\u0435\u043A\u0430\u043C \u0441 \u0431\u043B\u044E\u0440\u043E\u043C? \xAB\u0421\u043E\u043E\u0431\u0449\u0438\u0442\u044C \u043E \u0446\u0435\u043D\u0437\u0443\u0440\u0435\xBB \u043E\u0442\u043A\u0440\u043E\u0435\u0442 \u0433\u043E\u0442\u043E\u0432\u0443\u044E \u0437\u0430\u044F\u0432\u043A\u0443 \u0432 \u0440\u0435\u043F\u043E\u0437\u0438\u0442\u043E\u0440\u0438\u0438 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044F: \u043F\u043E\u0441\u043B\u0435 \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438 \u0437\u0430\u043C\u0435\u043D\u0430 \u043F\u043E\u044F\u0432\u0438\u0442\u0441\u044F \u0443 \u0432\u0441\u0435\u0445."),
         status
       );
     }
@@ -758,6 +809,7 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
   var seen = /* @__PURE__ */ new Map();
   var settings = normalizeSettings(null);
   var nameEntries = [];
+  var lyricUrls = null;
   var ready = false;
   var local = null;
   var editor = null;
@@ -823,6 +875,24 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
         reportWaiters.delete(message.id);
         waiter(message.data);
       }
+    } else if (message.t === "lyrics") {
+      lyricUrls ??= new Set(nameEntries.filter((e) => e && typeof e.ly === "string").map((e) => e.ly));
+      const reply = (res) => {
+        const lines = res && Array.isArray(res.lines) ? res.lines : null;
+        const timestamps = res && Array.isArray(res.timestamps) ? res.timestamps : [];
+        const source = res && typeof res.source === "string" ? res.source : "";
+        const trace = res && typeof res.trace === "string" ? res.trace : "";
+        emit(document, EVT_TO_PAGE, { t: "lyrics", id: message.id, lines, timestamps, source, trace });
+      };
+      const url = typeof message.url === "string" && lyricUrls.has(message.url) ? message.url : "";
+      const title = typeof message.title === "string" ? message.title.slice(0, 200) : "";
+      const artist = typeof message.artist === "string" ? message.artist.slice(0, 200) : "";
+      const duration = Number(message.duration) || 0;
+      if (!url && (!title || !artist)) return reply({ lines: null, source: "", trace: "no-meta" });
+      chrome.runtime.sendMessage({ type: "fck:lyrics", url, title, artist, duration }).then(
+        (answer) => reply(answer),
+        () => reply({ lines: null, source: "", trace: "worker-err" })
+      );
     } else if (message.t === "hello") {
       if (ready) pushFull();
     } else if (message.t === "seen" && Array.isArray(message.items)) {
@@ -849,6 +919,7 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
     }
     if (changes.remote_names) {
       nameEntries = Array.isArray(changes.remote_names.newValue) ? changes.remote_names.newValue : [];
+      lyricUrls = null;
       full = true;
     }
     if (full) pushFull();

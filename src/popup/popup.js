@@ -89,8 +89,8 @@ async function init() {
     settings = normalizeSettings(stored)
 
     $('enabled').checked = settings.enabled
+    $('markReplaced').checked = settings.markReplaced
     $('yandexToken').value = settings.yandexToken
-    $('debug').checked = settings.debug
     const refreshState = () => {
         $('state').textContent = settings.enabled ? (settings.lite ? 'упрощённый' : 'включено') : 'выключено'
         $('state').dataset.on = settings.enabled ? '1' : '0'
@@ -124,7 +124,7 @@ async function init() {
         const { remote_meta, yandex_meta } = await chrome.storage.local.get(['remote_meta', 'yandex_meta'])
         const text = formatReport({
             version: chrome.runtime.getManifest().version,
-            settings: { enabled: settings.enabled, lite: settings.lite, debug: settings.debug, nameMatch: settings.nameMatch, jsonPattern: settings.adapter.jsonPattern, index: settings.adapter.index },
+            settings: { enabled: settings.enabled, lite: settings.lite, nameMatch: settings.nameMatch, jsonPattern: settings.adapter.jsonPattern, index: settings.adapter.index },
             page: reply?.ok ? reply.data : null,
             content: reply?.ok ? reply : null,
             list: remote_meta,
@@ -138,7 +138,7 @@ async function init() {
         if (!reply?.ok) return say(status, 'Вкладка ВК не ответила. Откройте vk.ru, обновите страницу и нажмите кнопку на ней. Отчёт ниже без данных страницы.', 'err')
         try {
             await navigator.clipboard.writeText(text)
-            say(status, settings.debug ? 'Скопировано. Вставьте текст в чат.' : 'Скопировано. Диагностика выключена, поэтому часть блоков пуста; блок «Серые треки» всё равно заполнен.', 'ok')
+            say(status, 'Скопировано. Вставьте текст в чат.', 'ok')
         } catch {
             say(status, 'Текст выделен ниже: нажмите Ctrl+C и вставьте в чат.', 'ok')
         }
@@ -183,7 +183,7 @@ async function init() {
         else await showNames()
     })
 
-    $('debug').addEventListener('change', e => save({ debug: e.target.checked }))
+    $('markReplaced').addEventListener('change', e => save({ markReplaced: e.target.checked }))
 
     $('saveToken').addEventListener('click', async () => {
         const status = $('tokenStatus')

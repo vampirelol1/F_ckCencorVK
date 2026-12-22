@@ -66,8 +66,10 @@ export async function readZip(data, limits = ZIP_LIMITS) {
         const extraLen = u16(view, at + 30)
         const commentLen = u16(view, at + 32)
         const local = u32(view, at + 42)
-        const name = new TextDecoder('utf-8').decode(bytes.subarray(at + 46, at + 46 + nameLen))
+        const rawName = new TextDecoder('utf-8').decode(bytes.subarray(at + 46, at + 46 + nameLen))
         at += 46 + nameLen + extraLen + commentLen
+        if (rawName.startsWith('\\\\') || /^[A-Za-z]:/.test(rawName)) throw new Error(`Недопустимый путь в архиве: ${rawName.slice(0, 60)}`)
+        const name = rawName.replace(/\\/g, '/')
         if (name.endsWith('/')) continue
         if (!safePath(name)) throw new Error(`Недопустимый путь в архиве: ${name.slice(0, 60)}`)
         if (flags & 1) throw new Error('Архив зашифрован')
