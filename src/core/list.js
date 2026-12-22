@@ -300,3 +300,71 @@ export function compileYandexList(json) {
     stats.tracks = byId.size
     return { candidates: [...byId.values()], stats }
 }
+
+/**
+ * Compile owner-maintained `byName` entries from `list/extra.json` into name-index candidates
+ * (matching across all VK IDs, e.g. artist page, «My Music», playlists).
+ * @returns {{candidates: object[], rejected: number}}
+ */
+export function compileExtraNames(json, { extVersion = '0.0.0' } = {}) {
+    const candidates = []
+    let rejected = 0
+    if (json === null || typeof json !== 'object' || Array.isArray(json)) return { candidates, rejected }
+    if (json.schema !== undefined && json.schema !== 1) return { candidates, rejected }
+    const sources = Array.isArray(json.sources) ? json.sources : [json]
+    const cleanArtistList = value => {
+        const raw = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[,;]/) : []
+        return raw
+            .map(a => (typeof a === 'string' ? cleanText(a) : ''))
+            .filter(a => a && a.length <= LIMITS.text)
+            .slice(0, 16)
+    }
+    for (const source of sources) {
+        if (source === null || typeof source !== 'object' || Array.isArray(source)) continue
+        if (typeof source.minVersion === 'string' && compareVersions(extVersion, source.minVersion) < 0) continue
+        if (!Array.isArray(source.byName)) continue
+        for (const raw of source.byName) {
+            if (candidates.length >= LIMITS.maxEntries) break
+            if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+                rejected++
+                continue
+            }
+            const title = typeof raw.title === 'string' ? cleanText(raw.title) : ''
+            const artists = cleanArtistList(raw.artists ?? raw.artist)
+            const titleOnly = raw.titleOnly === true
+            const url = titleOnly ? '' : safeUrl(raw.url)
+            if (!title || title.length > LIMITS.text || !artists.length || (!titleOnly && !url)) {
+                rejected++
+                continue
+            }
+            const candidate = { id: `extra_${candidates.length}`, url: url || '', title, artists }
+            if (titleOnly) candidate.titleOnly = true
+            if (Number.isFinite(raw.durationSec) && raw.durationSec > 0 && raw.durationSec <= LIMITS.maxDuration) {
+                candidate.durationSec = Math.round(raw.durationSec)
+            }
+            if (typeof raw.album === 'string') {
+                const album = cleanText(raw.album)
+                if (album && album.length <= LIMITS.text) candidate.album = album
+            }
+            const albumArtists = cleanArtistList(raw.albumArtists)
+            if (albumArtists.length) candidate.albumArtists = albumArtists
+            if (typeof raw.cover === 'string' && raw.cover.length <= 400) {
+                const cover = safeUrl(raw.cover)
+                if (cover) candidate.cover = cover
+            }
+            if (Number.isInteger(raw.year) && raw.year > 1900 && raw.year < 2200) candidate.year = raw.year
+            if (typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.date)) candidate.date = raw.date.slice(0, 10)
+            if (raw.albumType === 'single' || raw.albumType === 'compilation') candidate.albumType = raw.albumType
+            if (typeof raw.lyrics === 'string' && raw.lyrics.length <= 300) {
+                const ly = safeUrl(raw.lyrics)
+                try {
+                    if (ly && new URL(ly).hostname === LYRICS_HOST) candidate.ly = ly
+                } catch {
+                    /* ignore invalid lyrics URL */
+                }
+            }
+            candidates.push(candidate)
+        }
+    }
+    return { candidates, rejected }
+}

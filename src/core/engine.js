@@ -4,6 +4,7 @@
 import { marked } from './mark.js'
 import { DEFAULT_INDEX, isAudioItem, itemKey, looksRestricted, objectKey, patchItem, patchObject, playlistSlots, setObjectCover } from './audio-item.js'
 import { SYNTH_OWNER, insertIntoArtistList, insertIntoCatalog } from './insert.js'
+import { SYNTH_ARTIST_PREFIX, injectSearchResults, learnHeaderAction } from './artists.js'
 import { createSeen, insertReleases, noteTrack } from './releases.js'
 import { batchRequests, completeSynthetic, flatParams } from './synthetic.js'
 import { createAlbumCovers } from './covers.js'
@@ -26,21 +27,63 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
     const vkSeen = createSeen()
     const albumCovers = createAlbumCovers()
     let template = null // a positional track of VK's, the pattern for added ones
+    let headerAction = null // real VK «Показать все» header button template learned from live responses
+    const noteHeader = value => {
+        const learned = learnHeaderAction(value)
+        if (learned && (!headerAction || learned.score > headerAction.score)) headerAction = learned
+    }
     const synthetic = (text, url, request) =>
-        state.enabled && request && (state.synth.size || state.synthLists.size)
-            ? completeSynthetic(text, url, request, { tracks: state.synth, lists: state.synthLists, template, ix: state.ix || undefined, onAnswer })
+        state.enabled && request && (state.synth.size || state.synthLists.size || state.names)
+            ? completeSynthetic(text, url, request, {
+                  tracks: state.synth,
+                  lists: state.synthLists,
+                  names: state.names,
+                  mark: state.mark === true,
+                  headerAction,
+                  template,
+                  ix: state.ix || undefined,
+                  onAnswer,
+              })
             : null
 
-    // Whole-answer changes: the list's tracks that VK does not have are added to an artist's track list.
+    // Whole-answer changes: virtual FACE search results + missing tracks/releases on real artist pages.
     const rootHook = (value, url, request) => {
         if (!state.enabled || !state.insert || !state.names) return false
+        const params = request?.params || {}
+        const info = { mark: state.mark === true }
+        if (/catalog\.getAudioSearch/.test(url)) {
+            const added = injectSearchResults(value, state.names, state.synth, state.synthLists, params, info)
+            if (added) {
+                inserted += added
+                onInserted?.(added, url)
+                onInsertNote?.(url, `добавлено в поиск: ${added}`, 'поиск')
+            }
+            return added > 0
+        }
+        if (/batch\.call/.test(url) && value && Array.isArray(value.responses) && request?.body) {
+            const reqs = batchRequests(request.body)
+            if (reqs && reqs.some(r => r.method === 'catalog.getAudioSearch')) {
+                let added = 0
+                reqs.forEach((one, i) => {
+                    if (one.method !== 'catalog.getAudioSearch') return
+                    const at = value.responses.findIndex(r => r && one.id !== undefined && r.id === one.id)
+                    const slot = value.responses[at === -1 ? i : at]
+                    if (!slot || typeof slot !== 'object' || !slot.body) return
+                    added += injectSearchResults(slot.body, state.names, state.synth, state.synthLists, flatParams(one), info)
+                })
+                if (added) {
+                    inserted += added
+                    onInserted?.(added, url)
+                    onInsertNote?.(url, `добавлено в поиск: ${added}`, 'поиск')
+                }
+                return added > 0
+            }
+        }
+        if (value?.response?.artists?.some(a => typeof a?.id === 'string' && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return false
         const byList = /audio\.getAudiosByArtist/.test(url)
         const byCatalog = !byList && /catalog\.getAudioArtist/.test(url)
         const bySection = !byList && !byCatalog && /catalog\.getSection/.test(url)
         if (!byList && !byCatalog && !bySection) return false
-        const params = request?.params || {}
-        const info = {}
-        info.mark = state.mark === true
         let n = 0
         if (byList || byCatalog) {
             n = (byList ? insertIntoArtistList : insertIntoCatalog)(value, state.names, state.synth, params, info)
@@ -263,7 +306,10 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
                 onRoot: v => rootHook(v, url, request),
                 onParsed: v => {
                     parsed = v
-                    if (state.enabled) albumCovers.note(v, url, request)
+                    if (state.enabled) {
+                        albumCovers.note(v, url, request)
+                        noteHeader(v)
+                    }
                 },
             })
             report(url, before, parsed)
@@ -274,7 +320,10 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
         json(value, url, request) {
             const before = { found, patched }
             const ix = state.ix || DEFAULT_INDEX
-            if (state.enabled) albumCovers.note(value, url, request)
+            if (state.enabled) {
+                albumCovers.note(value, url, request)
+                noteHeader(value)
+            }
             const changed = walk(value, {
                 ix,
                 onItem: applyItem,

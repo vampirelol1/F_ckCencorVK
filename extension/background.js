@@ -234,6 +234,64 @@
     stats.tracks = byId.size;
     return { candidates: [...byId.values()], stats };
   }
+  function compileExtraNames(json, { extVersion = "0.0.0" } = {}) {
+    const candidates = [];
+    let rejected = 0;
+    if (json === null || typeof json !== "object" || Array.isArray(json)) return { candidates, rejected };
+    if (json.schema !== void 0 && json.schema !== 1) return { candidates, rejected };
+    const sources2 = Array.isArray(json.sources) ? json.sources : [json];
+    const cleanArtistList = (value) => {
+      const raw = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[,;]/) : [];
+      return raw.map((a) => typeof a === "string" ? cleanText(a) : "").filter((a) => a && a.length <= LIMITS.text).slice(0, 16);
+    };
+    for (const source of sources2) {
+      if (source === null || typeof source !== "object" || Array.isArray(source)) continue;
+      if (typeof source.minVersion === "string" && compareVersions(extVersion, source.minVersion) < 0) continue;
+      if (!Array.isArray(source.byName)) continue;
+      for (const raw of source.byName) {
+        if (candidates.length >= LIMITS.maxEntries) break;
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+          rejected++;
+          continue;
+        }
+        const title = typeof raw.title === "string" ? cleanText(raw.title) : "";
+        const artists = cleanArtistList(raw.artists ?? raw.artist);
+        const titleOnly = raw.titleOnly === true;
+        const url = titleOnly ? "" : safeUrl(raw.url);
+        if (!title || title.length > LIMITS.text || !artists.length || !titleOnly && !url) {
+          rejected++;
+          continue;
+        }
+        const candidate = { id: `extra_${candidates.length}`, url: url || "", title, artists };
+        if (titleOnly) candidate.titleOnly = true;
+        if (Number.isFinite(raw.durationSec) && raw.durationSec > 0 && raw.durationSec <= LIMITS.maxDuration) {
+          candidate.durationSec = Math.round(raw.durationSec);
+        }
+        if (typeof raw.album === "string") {
+          const album = cleanText(raw.album);
+          if (album && album.length <= LIMITS.text) candidate.album = album;
+        }
+        const albumArtists = cleanArtistList(raw.albumArtists);
+        if (albumArtists.length) candidate.albumArtists = albumArtists;
+        if (typeof raw.cover === "string" && raw.cover.length <= 400) {
+          const cover = safeUrl(raw.cover);
+          if (cover) candidate.cover = cover;
+        }
+        if (Number.isInteger(raw.year) && raw.year > 1900 && raw.year < 2200) candidate.year = raw.year;
+        if (typeof raw.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(raw.date)) candidate.date = raw.date.slice(0, 10);
+        if (raw.albumType === "single" || raw.albumType === "compilation") candidate.albumType = raw.albumType;
+        if (typeof raw.lyrics === "string" && raw.lyrics.length <= 300) {
+          const ly = safeUrl(raw.lyrics);
+          try {
+            if (ly && new URL(ly).hostname === LYRICS_HOST) candidate.ly = ly;
+          } catch {
+          }
+        }
+        candidates.push(candidate);
+      }
+    }
+    return { candidates, rejected };
+  }
 
   // src/core/names.js
   var BRACKET_CREDIT = /[(\[]\s*(?:feat\.?|ft\.?|featuring|prod\.?|при уч\.?|при участии|с уч\.?)[^)\]]*[)\]]/giu;
@@ -413,11 +471,12 @@
     await chrome.storage.local.set({ yandex_meta: { ...yandex_meta, ...patch } });
   };
   async function rebuildNames() {
-    const { yandex_candidates, yandex_names } = await chrome.storage.local.get(["yandex_candidates", "yandex_names"]);
+    const { yandex_candidates, yandex_names, extra_names } = await chrome.storage.local.get(["yandex_candidates", "yandex_names", "extra_names"]);
     const candidates = Array.isArray(yandex_candidates) ? yandex_candidates : [];
     const names = yandex_names && typeof yandex_names === "object" ? yandex_names : {};
+    const extras = Array.isArray(extra_names) ? extra_names : [];
     const { entries, unresolved } = buildNameEntries(candidates, names);
-    await chrome.storage.local.set({ remote_names: entries });
+    await chrome.storage.local.set({ remote_names: [...extras, ...entries] });
     await setMeta({ total: candidates.length, matchable: candidates.length - unresolved, at: Date.now() });
     return { total: candidates.length, matchable: candidates.length - unresolved };
   }
@@ -783,7 +842,7 @@
   var MAX_CACHED = 2500;
   var MISS_TTL_MS = 10 * 60 * 1e3;
   var PROVIDER_TIMEOUT_MS = 4e3;
-  var LRC_RED_CLIENT = "FckCensorVK/0.5.1 (https://github.com/fcensor-data/FkCensorData)";
+  var LRC_RED_CLIENT = "FckCensorVK/0.5.2 (https://github.com/fcensor-data/FkCensorData)";
   var lyricsMisses = /* @__PURE__ */ new Map();
   var isLyricsAddress = (url) => {
     try {
@@ -1500,7 +1559,11 @@
     const { remote_meta } = await chrome.storage.local.get("remote_meta");
     return remote_meta || {};
   }
-  var clearList = () => chrome.storage.local.set({ remote_entries: [], native_entries: [], remote_meta: {}, yandex_candidates: [], remote_names: [], yandex_meta: {} });
+  var clearList = async () => {
+    await chrome.storage.local.set({ native_entries: [], remote_meta: {}, yandex_candidates: [], yandex_meta: {} });
+    await publishRemote();
+    await rebuildNames();
+  };
   var setMeta3 = (patch) => getMeta2().then((meta) => chrome.storage.local.set({ remote_meta: { ...meta, ...patch } }));
   async function autoResolveNames() {
     try {
@@ -1528,20 +1591,29 @@
       const response = await fetch(await repoFileUrl(EXTRA_PATH), { headers, cache: "no-store", credentials: "omit", redirect: "follow" });
       if (response.status === 304) return await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: "" } });
       if (response.status === 404) {
-        await chrome.storage.local.set({ extra_entries: [], extra_meta: { checkedAt: Date.now(), count: 0, error: "" } });
+        await chrome.storage.local.set({ extra_entries: [], extra_names: [], extra_meta: { checkedAt: Date.now(), count: 0, error: "" } });
       } else {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         if (Number(response.headers.get("content-length")) > MAX_BYTES2) throw new Error("\u0424\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
         const text = await response.text();
         if (text.length > MAX_BYTES2) throw new Error("\u0424\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
-        const { entries } = compileList(JSON.parse(text), { extVersion: chrome.runtime.getManifest().version });
-        await chrome.storage.local.set({ extra_entries: [...entries], extra_meta: { etag: response.headers.get("etag") || "", checkedAt: Date.now(), count: entries.size, error: "" } });
+        const json = JSON.parse(text);
+        const extVersion = chrome.runtime.getManifest().version;
+        const { entries } = compileList(json, { extVersion });
+        const { candidates: extraCandidates } = compileExtraNames(json, { extVersion });
+        const { entries: extraNames } = buildNameEntries(extraCandidates, {});
+        await chrome.storage.local.set({
+          extra_entries: [...entries],
+          extra_names: extraNames,
+          extra_meta: { etag: response.headers.get("etag") || "", checkedAt: Date.now(), count: entries.size + extraNames.length, error: "" }
+        });
       }
     } catch (error) {
       const { extra_meta: old = {} } = await chrome.storage.local.get("extra_meta");
       await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: String(error && error.message || error) } });
     } finally {
       await publishRemote();
+      await rebuildNames();
     }
   }
   async function refreshList(options = {}) {

@@ -28,11 +28,12 @@ const setMeta = async patch => {
 
 /** Recompute the name index from candidates + resolved names. Cheap, called after every change of either. */
 export async function rebuildNames() {
-    const { yandex_candidates, yandex_names } = await chrome.storage.local.get(['yandex_candidates', 'yandex_names'])
+    const { yandex_candidates, yandex_names, extra_names } = await chrome.storage.local.get(['yandex_candidates', 'yandex_names', 'extra_names'])
     const candidates = Array.isArray(yandex_candidates) ? yandex_candidates : []
     const names = yandex_names && typeof yandex_names === 'object' ? yandex_names : {}
+    const extras = Array.isArray(extra_names) ? extra_names : []
     const { entries, unresolved } = buildNameEntries(candidates, names)
-    await chrome.storage.local.set({ remote_names: entries })
+    await chrome.storage.local.set({ remote_names: [...extras, ...entries] })
     await setMeta({ total: candidates.length, matchable: candidates.length - unresolved, at: Date.now() })
     return { total: candidates.length, matchable: candidates.length - unresolved }
 }

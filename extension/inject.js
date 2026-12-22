@@ -213,6 +213,70 @@
       return null;
     }
   }
+  var GENERIC_ALBUM_ARTISTS = /* @__PURE__ */ new Set(["various artists", "\u0441\u0431\u043E\u0440\u043D\u0438\u043A", "va", "various"]);
+  var ALIAS_MAP = {
+    "\u0444\u0435\u0439\u0441": "face",
+    "\u043E\u043A\u0441\u0438\u043C\u0438\u0440\u043E\u043D": "oxxxymiron",
+    "\u043E\u043A\u0441\u0438": "oxxxymiron",
+    "\u043C\u043E\u0440\u0433\u0435\u043D\u0448\u0442\u0435\u0440\u043D": "morgenshtern",
+    "\u043C\u043E\u0440\u0433\u0435\u043D": "morgenshtern",
+    "\u043D\u043E\u0439\u0437 \u043C\u0441": "noize mc",
+    "\u043D\u043E\u0439\u0437": "noize mc",
+    "\u0430\u0439\u0441\u043F\u0438\u043A": "ic3peak",
+    "\u043A\u0430\u0441\u0442\u0430": "\u043A\u0430\u0441\u0442\u0430",
+    "\u0441\u043A\u0440\u0438\u043F\u0442\u043E\u043D\u0438\u0442": "\u0441\u043A\u0440\u0438\u043F\u0442\u043E\u043D\u0438\u0442"
+  };
+  var RU_TO_LAT = {
+    \u0430: "a",
+    \u0431: "b",
+    \u0432: "v",
+    \u0433: "g",
+    \u0434: "d",
+    \u0435: "e",
+    \u0451: "e",
+    \u0436: "zh",
+    \u0437: "z",
+    \u0438: "i",
+    \u0439: "y",
+    \u043A: "k",
+    \u043B: "l",
+    \u043C: "m",
+    \u043D: "n",
+    \u043E: "o",
+    \u043F: "p",
+    \u0440: "r",
+    \u0441: "s",
+    \u0442: "t",
+    \u0443: "u",
+    \u0444: "f",
+    \u0445: "h",
+    \u0446: "ts",
+    \u0447: "ch",
+    \u0448: "sh",
+    \u0449: "sch",
+    \u044A: "",
+    \u044B: "y",
+    \u044C: "",
+    \u044D: "e",
+    \u044E: "yu",
+    \u044F: "ya"
+  };
+  function ruToLat(text) {
+    let out = "";
+    for (const ch of text) out += ch in RU_TO_LAT ? RU_TO_LAT[ch] : ch;
+    return out;
+  }
+  function queryVariants(raw) {
+    const q = normArtist(raw);
+    if (q.length < 2) return [];
+    const set = /* @__PURE__ */ new Set([q]);
+    if (ALIAS_MAP[q]) set.add(ALIAS_MAP[q]);
+    if (/[а-яё]/i.test(q) && q.length >= 3) {
+      const lat = ruToLat(q);
+      if (lat && lat !== q) set.add(lat);
+    }
+    return [...set];
+  }
   var STUB_SECONDS = 3;
   function createNameIndex(entries = []) {
     const byTitle = /* @__PURE__ */ new Map();
@@ -224,8 +288,77 @@
     }
     const memo = /* @__PURE__ */ new Map();
     let byArtist = null;
+    let artistCatalog = null;
+    let allTracksUnique = null;
     let all = null;
     let albums = null;
+    function ensureArtists() {
+      if (byArtist && artistCatalog && allTracksUnique) return;
+      byArtist = /* @__PURE__ */ new Map();
+      artistCatalog = /* @__PURE__ */ new Map();
+      allTracksUnique = [];
+      const seen = /* @__PURE__ */ new Set();
+      const displayCounts = /* @__PURE__ */ new Map();
+      for (const list of byTitle.values()) {
+        for (const e of list) {
+          if (!e.u || seen.has(e.u) || typeof e.T !== "string" || !e.T || !Array.isArray(e.A) || !e.A.length) continue;
+          seen.add(e.u);
+          const aa = Array.isArray(e.aa) ? e.aa : [];
+          const track = {
+            title: e.T,
+            artists: e.A,
+            primaryArtist: normArtist(e.A[0]),
+            albumArtists: aa,
+            albumType: typeof e.at === "string" ? e.at : "",
+            durationSec: e.d,
+            url: e.u,
+            norm: e.t,
+            cover: e.cv || "",
+            album: e.al || "",
+            year: e.y || 0,
+            date: e.rd || "",
+            single: e.at === "single",
+            lyrics: typeof e.ly === "string" ? e.ly : ""
+          };
+          allTracksUnique.push(track);
+          for (let idx = 0; idx < e.a.length; idx++) {
+            const a = e.a[idx];
+            const bucket = byArtist.get(a);
+            if (bucket) bucket.push(track);
+            else byArtist.set(a, [track]);
+            const written = e.A.find((w) => normArtist(w) === a);
+            if (written) {
+              let dc = displayCounts.get(a);
+              if (!dc) displayCounts.set(a, dc = /* @__PURE__ */ new Map());
+              dc.set(written, (dc.get(written) || 0) + 1);
+            }
+          }
+        }
+      }
+      for (const [normName, tracks] of byArtist) {
+        if (GENERIC_ALBUM_ARTISTS.has(normName)) continue;
+        const ownTracks = tracks.filter((t) => t.albumType !== "compilation" && (t.primaryArtist === normName || t.albumArtists.length > 0 && t.albumArtists.includes(normName)));
+        if (!ownTracks.length) continue;
+        const dc = displayCounts.get(normName);
+        let displayName = ownTracks[0].artists.find((w) => normArtist(w) === normName) || ownTracks[0].artists[0];
+        if (dc) {
+          let bestCount = -1;
+          for (const [name, c] of dc) {
+            if (c > bestCount) {
+              displayName = name;
+              bestCount = c;
+            }
+          }
+        }
+        const sortedForCover = ownTracks.filter((t) => t.cover).sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || "").localeCompare(a.date || ""));
+        artistCatalog.set(normName, {
+          normName,
+          displayName,
+          cover: sortedForCover[0]?.cover || "",
+          ownTracks
+        });
+      }
+    }
     const toPatch = (e, masked) => {
       const patch = e.u ? { url: e.u } : {};
       if (e.u && e.d > 0) patch.durationSec = e.d;
@@ -271,38 +404,62 @@
        * @returns {{title:string, artists:string[], durationSec:number, url:string, norm:string[]}[]}
        */
       forArtist(artist) {
-        if (!byArtist) {
-          byArtist = /* @__PURE__ */ new Map();
-          const seen = /* @__PURE__ */ new Set();
-          for (const list of byTitle.values()) {
-            for (const e of list) {
-              if (!e.u || seen.has(e.u) || typeof e.T !== "string" || !e.T || !Array.isArray(e.A) || !e.A.length) continue;
-              seen.add(e.u);
-              const track = {
-                title: e.T,
-                artists: e.A,
-                primaryArtist: normArtist(e.A[0]),
-                albumArtists: Array.isArray(e.aa) ? e.aa : [],
-                albumType: typeof e.at === "string" ? e.at : "",
-                durationSec: e.d,
-                url: e.u,
-                norm: e.t,
-                cover: e.cv || "",
-                album: e.al || "",
-                year: e.y || 0,
-                date: e.rd || "",
-                single: e.at === "single",
-                lyrics: typeof e.ly === "string" ? e.ly : ""
-              };
-              for (const a of e.a) {
-                const bucket = byArtist.get(a);
-                if (bucket) bucket.push(track);
-                else byArtist.set(a, [track]);
-              }
-            }
-          }
-        }
+        ensureArtists();
         return byArtist.get(normArtist(artist)) || [];
+      },
+      /** Map of normalized artist name -> { normName, displayName, cover, ownTracks } for artists that own tracks in the list. */
+      allArtists() {
+        ensureArtists();
+        return artistCatalog;
+      },
+      /** Search own-catalog artists by query (with basic Russian-to-Latin / alias matching, e.g. «фейс» -> FACE). */
+      searchArtists(query, limit = 5) {
+        const variants = queryVariants(query);
+        if (!variants.length) return [];
+        ensureArtists();
+        const scored = [];
+        for (const info of artistCatalog.values()) {
+          const name = info.normName;
+          let score = 0;
+          for (const v of variants) {
+            if (name === v) score = Math.max(score, 100);
+            else if (v.length >= 2 && name.startsWith(v)) score = Math.max(score, 70);
+            else if (v.length >= 3 && ` ${name}`.includes(` ${v}`)) score = Math.max(score, 50);
+          }
+          if (score > 0) scored.push({ info, score, count: info.ownTracks.length });
+        }
+        scored.sort((a, b) => b.score - a.score || b.count - a.count);
+        return scored.slice(0, limit).map((x) => x.info);
+      },
+      /** Search own-catalog tracks by title or artist query. */
+      searchTracks(query, limit = 15) {
+        const qt = normTitle(query);
+        const variants = queryVariants(query);
+        if (qt.length < 2 && !variants.length) return [];
+        ensureArtists();
+        const variantSet = new Set(variants);
+        const matchedArtists = /* @__PURE__ */ new Map();
+        for (const a of this.searchArtists(query, 5)) {
+          matchedArtists.set(a.normName, variantSet.has(a.normName) ? 90 : 65);
+        }
+        const seenNorm = /* @__PURE__ */ new Set();
+        const scored = [];
+        for (const track of allTracksUnique) {
+          if (track.albumType === "compilation") continue;
+          let score = 0;
+          if (qt && track.norm === qt) score = 100;
+          else if (qt.length >= 2 && track.norm.startsWith(qt)) score = 75;
+          else if (qt.length >= 3 && track.norm.includes(qt)) score = 55;
+          const artistScore = matchedArtists.get(track.primaryArtist) || 0;
+          if (artistScore > score) score = artistScore;
+          if (!score) continue;
+          const dedup = `${track.primaryArtist}\0${track.norm}`;
+          if (seenNorm.has(dedup)) continue;
+          seenNorm.add(dedup);
+          scored.push({ track, score, year: track.year || 0 });
+        }
+        scored.sort((a, b) => b.score - a.score || b.year - a.year);
+        return scored.slice(0, limit).map((x) => x.track);
       },
       /** Address of the lyrics file of a VK track (same rules as for the audio, the title may be masked), or null. */
       lyricsFor(title, artist, duration) {
@@ -367,7 +524,7 @@
   }
   var synthKey = (id) => `${SYNTH_OWNER}_${id}`;
   var synthId = (text) => SYNTH_BASE + hash(text);
-  var mentionsSynthetic = (text) => typeof text === "string" && text.includes("1999999999");
+  var mentionsSynthetic = (text) => typeof text === "string" && (text.includes("1999999999") || text.includes("fck_artist_"));
   function bodyToString(body) {
     if (typeof body === "string") return body;
     if (!body) return "";
@@ -459,6 +616,33 @@
     if (primary === artistName) return true;
     return Array.isArray(entry.albumArtists) && entry.albumArtists.includes(artistName);
   }
+  var HAS_CYRILLIC = /[а-яё]/i;
+  function looksLikeWrongArtist(vkTitles, listEntries) {
+    const realVk = (Array.isArray(vkTitles) ? vkTitles : []).filter((t) => typeof t === "string" && t.trim());
+    const vkNorms = new Set(realVk.map(normTitle).filter(Boolean));
+    if (vkNorms.size < 4) return false;
+    const listRaw = [];
+    const listNorms = /* @__PURE__ */ new Set();
+    for (const e of Array.isArray(listEntries) ? listEntries : []) {
+      if (!e || typeof e !== "object") continue;
+      if (typeof e.title === "string" && e.title.trim()) {
+        listRaw.push(e.title);
+        const nt = e.norm || normTitle(e.title);
+        if (nt) listNorms.add(nt);
+      }
+      if (typeof e.album === "string" && e.album.trim()) {
+        const na = normTitle(e.album);
+        if (na) listNorms.add(na);
+      }
+    }
+    if (listNorms.size < 3) return false;
+    for (const n of vkNorms) if (listNorms.has(n)) return false;
+    const vkCyr = realVk.filter((t) => HAS_CYRILLIC.test(t)).length / realVk.length;
+    const listCyr = listRaw.length ? listRaw.filter((t) => HAS_CYRILLIC.test(t)).length / listRaw.length : 0;
+    if (listCyr >= 0.4 && vkCyr === 0) return true;
+    if (listCyr === 0 && vkCyr >= 0.6) return true;
+    return false;
+  }
   function missingTracks(names, artist, shown, limit, mark = false) {
     const present = new Set(shown.map((it) => normTitle(it && it.title)));
     const out = [];
@@ -481,6 +665,9 @@
     if (Number(request.offset) > 0) return info.reason = "\u043D\u0435 \u043F\u0435\u0440\u0432\u0430\u044F \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0430", 0;
     const artist = dominantArtist(items);
     if (!artist) return info.reason = "\u0430\u0440\u0442\u0438\u0441\u0442 \u043D\u0435 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u0451\u043D", 0;
+    const ownEntries = names.forArtist(artist.name).filter((entry) => isOwnTrack(entry, artist.name));
+    const vkTitles = items.filter((it) => it && it.owner_id !== SYNTH_OWNER).map((it) => it.title);
+    if (looksLikeWrongArtist(vkTitles, ownEntries)) return info.reason = `\u0447\u0443\u0436\u043E\u0439 \u0442\u0451\u0437\u043A\u0430 \xAB${artist.name}\xBB`, 0;
     const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT, info.mark === true);
     if (!tracks.length) return info.reason = `\u0432 \u0441\u043F\u0438\u0441\u043A\u0435 \u0442\u0440\u0435\u043A\u043E\u0432 \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB: ${known}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
     for (const t of tracks) {
@@ -517,6 +704,10 @@
     if (!format) return info.reason = "\u0444\u043E\u0440\u043C\u0430\u0442 id \u043D\u0435 \u0440\u0430\u0441\u043F\u043E\u0437\u043D\u0430\u043D", 0;
     const artist = dominantArtist(audios);
     if (!artist) return info.reason = "\u0430\u0440\u0442\u0438\u0441\u0442 \u043D\u0435 \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u0451\u043D", 0;
+    const ownEntries = names.forArtist(artist.name).filter((entry) => isOwnTrack(entry, artist.name));
+    const playlists = Array.isArray(response.playlists) ? response.playlists : [];
+    const vkTitles = [...audios, ...playlists].filter((it) => it && it.owner_id !== SYNTH_OWNER).map((it) => it.title);
+    if (looksLikeWrongArtist(vkTitles, ownEntries)) return info.reason = `\u0447\u0443\u0436\u043E\u0439 \u0442\u0451\u0437\u043A\u0430 \xAB${artist.name}\xBB`, 0;
     const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG, info.mark === true);
     if (!tracks.length) return info.reason = `\u0432 \u0441\u043F\u0438\u0441\u043A\u0435 \u0442\u0440\u0435\u043A\u043E\u0432 \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB: ${known}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
     for (const t of tracks) {
@@ -552,12 +743,12 @@
   var SINGLES = /сингл|single|(^|\W)ep($|\W)/i;
   var NOT_SINGLES = /альбом|album|плейлист|playlist|сборник/i;
   var ALBUMS = /альбом|album/i;
-  var GENERIC_ALBUM_ARTISTS = /* @__PURE__ */ new Set(["various artists", "\u0441\u0431\u043E\u0440\u043D\u0438\u043A", "va", "various"]);
+  var GENERIC_ALBUM_ARTISTS2 = /* @__PURE__ */ new Set(["various artists", "\u0441\u0431\u043E\u0440\u043D\u0438\u043A", "va", "various"]);
   var DROP = ["original", "followed", "year", "thumbs", "main_color", "subtitle", "meta", "audios", "featured_artists", "exclusive", "badge", "card_subtitle", "restriction", "restrictions", "content_restricted"];
   function isOwnRelease(entry, artistName) {
     if (entry.albumType === "compilation") return false;
     if (Array.isArray(entry.albumArtists) && entry.albumArtists.length) {
-      if (entry.albumArtists.every((a) => GENERIC_ALBUM_ARTISTS.has(a))) return false;
+      if (entry.albumArtists.every((a) => GENERIC_ALBUM_ARTISTS2.has(a))) return false;
       return entry.albumArtists.includes(artistName);
     }
     return (entry.primaryArtist || normArtist(entry.artists?.[0])) === artistName;
@@ -632,6 +823,24 @@
     else delete p.photo;
     return p;
   }
+  function groupArtistReleases(entries, artistName) {
+    const groups = /* @__PURE__ */ new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (!isOwnRelease(entry, artistName)) continue;
+      const title = entry.album || entry.title;
+      const key = normTitle(title);
+      if (!key) continue;
+      let group = groups.get(key);
+      if (!group) groups.set(key, group = { key, title, cover: entry.cover, year: 0, date: "", single: true, tracks: [] });
+      if (!group.cover && entry.cover) group.cover = entry.cover;
+      if (group.tracks.some((t) => t.norm === entry.norm)) continue;
+      group.tracks.push(entry);
+      if (entry.year && (!group.year || entry.year < group.year)) group.year = entry.year;
+      if (entry.date && (!group.date || entry.date < group.date)) group.date = entry.date;
+      if ((entry.year || entry.date) && !entry.single) group.single = false;
+    }
+    return groups;
+  }
   function insertReleases(root, names, seen, tracks, lists, info = {}) {
     const response = root && typeof root === "object" ? root.response : null;
     if (!response || typeof response !== "object" || !names || typeof names.forArtist !== "function") return info.reason = "\u043D\u0435\u0442 response", 0;
@@ -653,21 +862,12 @@
     const singles = own.find((r) => SINGLES.test(r.title)) ?? own.filter((r) => !NOT_SINGLES.test(r.title)).sort(byLength)[0];
     if (!singles) return info.reason = "\u043D\u0435\u0442 \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0435\u0433\u043E \u0431\u043B\u043E\u043A\u0430 \u0440\u0435\u043B\u0438\u0437\u043E\u0432 \u044D\u0442\u043E\u0433\u043E \u0430\u0440\u0442\u0438\u0441\u0442\u0430", 0;
     const albums = own.find((r) => ALBUMS.test(r.title) && r !== singles);
-    const groups = /* @__PURE__ */ new Map();
-    for (const entry of names.forArtist(artist.name)) {
-      if (!isOwnRelease(entry, artist.name)) continue;
-      const title = entry.album || entry.title;
-      const key = normTitle(title);
-      if (!key) continue;
-      let group = groups.get(key);
-      if (!group) groups.set(key, group = { key, title, cover: entry.cover, year: 0, date: "", single: true, tracks: [] });
-      if (!group.cover && entry.cover) group.cover = entry.cover;
-      if (group.tracks.some((t) => t.norm === entry.norm)) continue;
-      group.tracks.push(entry);
-      if (entry.year && (!group.year || entry.year < group.year)) group.year = entry.year;
-      if (entry.date && (!group.date || entry.date < group.date)) group.date = entry.date;
-      if ((entry.year || entry.date) && !entry.single) group.single = false;
-    }
+    const artistEntries = names.forArtist(artist.name);
+    const ownEntries = artistEntries.filter((entry) => isOwnRelease(entry, artist.name));
+    const realAudios = Array.isArray(response.audios) ? response.audios.filter((a) => a && a.owner_id !== SYNTH_OWNER) : [];
+    const vkTitles = [...playlists.filter((p) => p.owner_id !== SYNTH_OWNER), ...realAudios].map((x) => x.title);
+    if (looksLikeWrongArtist(vkTitles, ownEntries)) return info.reason = `\u0447\u0443\u0436\u043E\u0439 \u0442\u0451\u0437\u043A\u0430 \xAB${artist.name}\xBB`, 0;
+    const groups = groupArtistReleases(artistEntries, artist.name);
     const missing = [...groups.values()].filter((g) => !hasRelease(seen, g.key) && !g.tracks.every((t) => hasTrack(seen, t.norm, artist.name)));
     if (!missing.length) return info.reason = `\u0430\u043B\u044C\u0431\u043E\u043C\u044B \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430: ${groups.size}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
     missing.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || "").localeCompare(a.date || ""));
@@ -709,9 +909,14 @@
     });
     return at === -1 ? ids.length : at;
   }
+  var IGNORED_REF_KEYS = /* @__PURE__ */ new Set(["ref", "prev_screen", "context", "from"]);
   function releaseAsked(href, params, lists) {
     if (!lists.size) return null;
-    const texts = [String(href || ""), ...Object.values(params || {}).map(String)];
+    const texts = [String(href || "").split("?")[0]];
+    for (const [k, v] of Object.entries(params || {})) {
+      if (IGNORED_REF_KEYS.has(k)) continue;
+      texts.push(String(v));
+    }
     for (const text of texts) {
       for (const m of text.matchAll(/-1999999999_(\d{9})/g)) {
         const hit = lists.get(synthKey(Number(m[1])));
@@ -744,6 +949,566 @@
       return { response: { catalog: { default_section: section.id, sections: [section] }, section, audios: tracks, playlists: [playlist] } };
     }
     return null;
+  }
+
+  // src/core/artists.js
+  var SYNTH_ARTIST_PREFIX = "fck_artist_";
+  var VIRTUAL_ARTISTS = /* @__PURE__ */ new Set(["face"]);
+  var VIRTUAL_ALIASES = {
+    face: ["face", "\u0444\u0435\u0439\u0441"]
+  };
+  var SYNTH_ARTIST_RE = /fck_artist_(\d{9})/;
+  var MAX_ARTIST_RELEASES = 40;
+  var MAX_ARTIST_TRACKS = 80;
+  var MAX_SEARCH_TRACKS = 15;
+  var MAX_SEARCH_RELEASES = 6;
+  var MY_TRACKS_RE = /^мои\b|my\s+(?:music|tracks|audios)/i;
+  var SHOW_ALL_RE = /показать все|show all/i;
+  var ARTIST_TARGET_KEYS = ["artist_id", "domain", "entity_id", "section_id", "url", "id"];
+  var SUBPAGE_TARGET_KEYS = ["url", "section_id", "artist_id", "entity_id", "domain"];
+  var synthArtistId = (normName) => `${SYNTH_ARTIST_PREFIX}${synthId("artist:" + normName)}`;
+  function artistAsked(url, params) {
+    const texts = [String(url || "").split("?")[0].split("#")[0]];
+    if (params && typeof params === "object") {
+      for (const k of ARTIST_TARGET_KEYS) {
+        const v = params[k];
+        if (typeof v === "string" || typeof v === "number") texts.push(String(v));
+      }
+    }
+    for (const text of texts) {
+      const m = SYNTH_ARTIST_RE.exec(text);
+      if (m) return `${SYNTH_ARTIST_PREFIX}${m[1]}`;
+    }
+    return "";
+  }
+  function findSynthArtist(id, names) {
+    if (!id || !names || typeof names.allArtists !== "function") return null;
+    const map = names.allArtists();
+    for (const normName of VIRTUAL_ARTISTS) {
+      if (synthArtistId(normName) !== id) continue;
+      return map.get(normName) || null;
+    }
+    return null;
+  }
+  function hiResCover(url) {
+    if (typeof url !== "string" || !url) return "";
+    if (/music-avatars\.music\.yandex\.net|avatars\.yandex\.net/i.test(url)) {
+      return url.replace(/\/400x400(?:$|\?)/, "/1200x1200");
+    }
+    return url;
+  }
+  function buildArtistRef(artist) {
+    const id = synthArtistId(artist.normName);
+    const name = artist.normName === "face" ? "FACE" : artist.displayName;
+    const photo = [];
+    if (artist.cover) {
+      photo.push({ url: artist.cover, width: 400, height: 400 });
+      const big = hiResCover(artist.cover);
+      if (big && big !== artist.cover) photo.push({ url: big, width: 1200, height: 1200 });
+    }
+    return {
+      id,
+      domain: id,
+      name,
+      is_album_cover: false,
+      photo,
+      is_followed: false,
+      can_follow: false,
+      bio: ""
+    };
+  }
+  function buildSynthPlaylist(group, artistRef, id, mark, now) {
+    const pl = {
+      id,
+      owner_id: SYNTH_OWNER,
+      type: "album",
+      title: mark ? marked(group.title) : group.title,
+      description: "",
+      count: group.tracks.length,
+      followers: 0,
+      plays: 0,
+      create_time: group.date || group.year ? Math.floor((Date.parse(group.date || `${group.year}-01-01`) || now) / 1e3) : 0,
+      update_time: Math.floor(now / 1e3),
+      genres: [],
+      is_following: false,
+      is_explicit: false,
+      subtitle_badge: false,
+      play_button: true,
+      access_key: "fck",
+      track_code: "",
+      main_artists: [artistRef],
+      album: { type: group.single ? "single" : "main_only", view: "default" },
+      main_color: "",
+      permissions: { play: true, share: false, edit: false, follow: false, delete: false, boom_download: false, save_as_copy: false }
+    };
+    if (group.year) pl.year = group.year;
+    if (group.cover) pl.photo = coverObject(group.cover);
+    return pl;
+  }
+  function materializeArtist(artist, synthTracks, synthLists, { mark = false, maxReleases = MAX_ARTIST_RELEASES, maxTracks = MAX_ARTIST_TRACKS } = {}) {
+    const artistId = synthArtistId(artist.normName);
+    const artistRef = buildArtistRef(artist);
+    const groups = [...groupArtistReleases(artist.ownTracks, artist.normName).values()];
+    groups.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || "").localeCompare(a.date || ""));
+    const now = Date.now();
+    const playlists = [];
+    const allTracks = [];
+    const seenTrackNorm = /* @__PURE__ */ new Set();
+    for (const group of groups.slice(0, maxReleases)) {
+      const plId = synthId(`release:${artist.normName}|${group.key}`);
+      const plKey = synthKey(plId);
+      const albumInfo = { id: plId, title: group.title, cover: group.cover, access_key: "fck" };
+      const items = group.tracks.map((entry) => {
+        const track = buildTrack(entry, artistRef, now, albumInfo);
+        if (mark) track.title = marked(track.title);
+        synthTracks.set(synthKey(track.id), track);
+        if (allTracks.length < maxTracks && !seenTrackNorm.has(entry.norm)) {
+          seenTrackNorm.add(entry.norm);
+          allTracks.push(track);
+        }
+        return track;
+      });
+      const playlist = buildSynthPlaylist(group, artistRef, plId, mark, now);
+      synthLists.set(plKey, { playlist, tracks: items });
+      playlists.push(playlist);
+    }
+    return { artistId, artistRef, tracks: allTracks, playlists };
+  }
+  function learnHeaderAction(root) {
+    if (!root || typeof root !== "object") return null;
+    const sections = [];
+    const pushFrom = (res) => {
+      if (!res || typeof res !== "object") return;
+      if (Array.isArray(res.catalog?.sections)) sections.push(...res.catalog.sections);
+      if (res.section && typeof res.section === "object") sections.push(res.section);
+    };
+    pushFrom(root.response);
+    if (Array.isArray(root.responses)) {
+      for (const r of root.responses) pushFrom(r?.body?.response);
+    }
+    let best = null;
+    for (const sec of sections) {
+      if (!sec || !Array.isArray(sec.blocks)) continue;
+      for (const b of sec.blocks) {
+        if (!b || typeof b !== "object") continue;
+        if (typeof b.id === "string" && b.id.startsWith("fck_")) continue;
+        if (b.data_type !== "none" || typeof b.layout?.name !== "string" || !/^header/i.test(b.layout.name)) continue;
+        if (!Array.isArray(b.actions) || !b.actions.length) continue;
+        for (const item of b.actions) {
+          if (!item || typeof item !== "object") continue;
+          const type = String(item.action?.type || "");
+          const isNav = type === "open_section" || type === "open_url";
+          const isShowAll = typeof item.title === "string" && SHOW_ALL_RE.test(item.title);
+          if (!isNav && !isShowAll) continue;
+          const score = (isShowAll ? 2 : 0) + (isNav ? 1 : 0);
+          if (!best || score > best.score) {
+            best = {
+              layoutName: b.layout.name,
+              item: JSON.parse(JSON.stringify(item)),
+              score
+            };
+          }
+        }
+      }
+    }
+    return best;
+  }
+  function makeShowAllAction(template, { targetUrl, sectionId, count, refLayoutName, refDataType }) {
+    if (template?.item && typeof template.item === "object") {
+      const item = JSON.parse(JSON.stringify(template.item));
+      item.title = "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u0432\u0441\u0435";
+      item.section_id = sectionId;
+      item.ref_items_count = count;
+      item.ref_layout_name = refLayoutName;
+      item.ref_data_type = refDataType;
+      if (item.action && typeof item.action === "object") {
+        item.action.url = targetUrl;
+        if ("section_id" in item.action) item.action.section_id = sectionId;
+        delete item.action.consume_reason;
+      } else {
+        item.action = { type: "open_section", target: "internal", url: targetUrl };
+      }
+      return item;
+    }
+    return {
+      action: { type: "open_section", target: "internal", url: targetUrl },
+      section_id: sectionId,
+      title: "\u041F\u043E\u043A\u0430\u0437\u0430\u0442\u044C \u0432\u0441\u0435",
+      ref_items_count: count,
+      ref_layout_name: refLayoutName,
+      ref_data_type: refDataType
+    };
+  }
+  function headerBlock(id, title, action, headerAction) {
+    const layoutName = headerAction?.layoutName || "header";
+    const block = {
+      id,
+      data_type: "none",
+      layout: { name: layoutName, title },
+      title
+    };
+    if (action) block.actions = [action];
+    return block;
+  }
+  function artistSubpage(url, params) {
+    const texts = [String(url || "").split("?")[0].split("#")[0]];
+    if (params && typeof params === "object") {
+      for (const k of SUBPAGE_TARGET_KEYS) {
+        const v = params[k];
+        if (typeof v === "string" || typeof v === "number") texts.push(String(v));
+      }
+    }
+    for (const raw of texts) {
+      const s = raw.split("?")[0].split("#")[0];
+      if (/\/albums\/?$/i.test(s) || /_albums$/i.test(s)) return "albums";
+      if (/\/singles\/?$/i.test(s) || /_singles$/i.test(s)) return "singles";
+      if (/\/releases\/?$/i.test(s) || /_releases$/i.test(s)) return "releases";
+      if (/\/(?:top_audios|tracks|audios)\/?$/i.test(s) || /_(?:tracks|top_audios|audios)$/i.test(s)) return "tracks";
+    }
+    return "";
+  }
+  function completeArtistPage(url, params, names, synthTracks, synthLists, { mark = false, headerAction = null } = {}) {
+    const id = artistAsked(url, params);
+    if (!id || !names || typeof names.allArtists !== "function") return null;
+    const artist = findSynthArtist(id, names);
+    if (!artist) return null;
+    const { artistId, artistRef, tracks, playlists } = materializeArtist(artist, synthTracks, synthLists, { mark });
+    const path = String(url || "").split("?")[0];
+    if (/audio\.getIdsBySource$/.test(path)) {
+      if (params?.source !== "artist" && !String(params?.entity_id || "").includes(SYNTH_ARTIST_PREFIX)) return null;
+      return { response: { audios: tracks.map((t) => ({ audio_id: `${t.owner_id}_${t.id}`, track_code: "" })) } };
+    }
+    if (/audio\.getAudiosByArtist$/.test(path)) {
+      return { response: { count: tracks.length, items: tracks } };
+    }
+    if (/catalog\.(getAudioArtist|getSection)$/.test(path)) {
+      const pageUrl = `https://vk.ru/artist/${artistId}`;
+      const subpage = artistSubpage(url, params);
+      const albums = playlists.filter((p) => p.count >= 2);
+      const singles = playlists.filter((p) => p.count < 2);
+      const baseCrumbs = [
+        { label: "\u041C\u0443\u0437\u044B\u043A\u0430", href: "https://vk.ru/audios" },
+        { label: artistRef.name, href: pageUrl }
+      ];
+      const blocks = [];
+      let section;
+      let outAudios = tracks;
+      let outPlaylists = playlists;
+      if (subpage === "tracks") {
+        blocks.push(
+          headerBlock(`fck_hdr_tracks_all_${artistId}`, "\u041F\u043E\u043F\u0443\u043B\u044F\u0440\u043D\u043E\u0435", null, headerAction),
+          {
+            id: `fck_tracks_all_${artistId}`,
+            data_type: "music_audios",
+            layout: { name: "list" },
+            audios_ids: tracks.map((t) => `${t.owner_id}_${t.id}`),
+            title: "\u041F\u043E\u043F\u0443\u043B\u044F\u0440\u043D\u043E\u0435"
+          }
+        );
+        section = {
+          id: `${artistId}_tracks`,
+          title: "\u041F\u043E\u043F\u0443\u043B\u044F\u0440\u043D\u043E\u0435",
+          breadcrumbs: [...baseCrumbs, { label: "\u041F\u043E\u043F\u0443\u043B\u044F\u0440\u043D\u043E\u0435", href: `${pageUrl}/top_audios` }],
+          url: `${pageUrl}/top_audios`,
+          blocks
+        };
+        outPlaylists = [];
+      } else if (subpage === "releases") {
+        if (albums.length) {
+          const albAction = albums.length > 1 ? makeShowAllAction(headerAction, {
+            targetUrl: `${pageUrl}/albums`,
+            sectionId: `${artistId}_albums`,
+            count: albums.length,
+            refLayoutName: "large_slider",
+            refDataType: "music_playlists"
+          }) : null;
+          blocks.push(
+            headerBlock(`fck_hdr_albums_${artistId}`, "\u0410\u043B\u044C\u0431\u043E\u043C\u044B", albAction, headerAction),
+            {
+              id: `fck_albums_${artistId}`,
+              data_type: "music_playlists",
+              layout: { name: "large_slider" },
+              playlists_ids: albums.map((p) => `${p.owner_id}_${p.id}`),
+              title: "\u0410\u043B\u044C\u0431\u043E\u043C\u044B"
+            }
+          );
+        }
+        if (albums.length && singles.length) {
+          blocks.push({ id: `fck_sep_rel_${artistId}`, data_type: "none", layout: { name: "separator" } });
+        }
+        if (singles.length) {
+          const sngAction = singles.length > 1 ? makeShowAllAction(headerAction, {
+            targetUrl: `${pageUrl}/singles`,
+            sectionId: `${artistId}_singles`,
+            count: singles.length,
+            refLayoutName: "large_slider",
+            refDataType: "music_playlists"
+          }) : null;
+          blocks.push(
+            headerBlock(`fck_hdr_singles_${artistId}`, "\u0421\u0438\u043D\u0433\u043B\u044B \u0438 EP", sngAction, headerAction),
+            {
+              id: `fck_singles_${artistId}`,
+              data_type: "music_playlists",
+              layout: { name: "large_slider" },
+              playlists_ids: singles.map((p) => `${p.owner_id}_${p.id}`),
+              title: "\u0421\u0438\u043D\u0433\u043B\u044B \u0438 EP"
+            }
+          );
+        }
+        section = {
+          id: `${artistId}_releases`,
+          title: "\u0420\u0435\u043B\u0438\u0437\u044B",
+          breadcrumbs: [...baseCrumbs, { label: "\u0420\u0435\u043B\u0438\u0437\u044B", href: `${pageUrl}/releases` }],
+          url: `${pageUrl}/releases`,
+          blocks
+        };
+        outAudios = [];
+      } else if (subpage === "albums") {
+        blocks.push(
+          headerBlock(`fck_hdr_albums_all_${artistId}`, "\u0410\u043B\u044C\u0431\u043E\u043C\u044B", null, headerAction),
+          {
+            id: `fck_albums_all_${artistId}`,
+            data_type: "music_playlists",
+            layout: { name: "list" },
+            playlists_ids: albums.map((p) => `${p.owner_id}_${p.id}`),
+            title: "\u0410\u043B\u044C\u0431\u043E\u043C\u044B"
+          }
+        );
+        section = {
+          id: `${artistId}_albums`,
+          title: "\u0410\u043B\u044C\u0431\u043E\u043C\u044B",
+          breadcrumbs: [...baseCrumbs, { label: "\u0420\u0435\u043B\u0438\u0437\u044B", href: `${pageUrl}/releases` }, { label: "\u0410\u043B\u044C\u0431\u043E\u043C\u044B", href: `${pageUrl}/albums` }],
+          url: `${pageUrl}/albums`,
+          blocks
+        };
+        outAudios = [];
+        outPlaylists = albums;
+      } else if (subpage === "singles") {
+        blocks.push(
+          headerBlock(`fck_hdr_singles_all_${artistId}`, "\u0421\u0438\u043D\u0433\u043B\u044B \u0438 EP", null, headerAction),
+          {
+            id: `fck_singles_all_${artistId}`,
+            data_type: "music_playlists",
+            layout: { name: "list" },
+            playlists_ids: singles.map((p) => `${p.owner_id}_${p.id}`),
+            title: "\u0421\u0438\u043D\u0433\u043B\u044B \u0438 EP"
+          }
+        );
+        section = {
+          id: `${artistId}_singles`,
+          title: "\u0421\u0438\u043D\u0433\u043B\u044B \u0438 EP",
+          breadcrumbs: [...baseCrumbs, { label: "\u0420\u0435\u043B\u0438\u0437\u044B", href: `${pageUrl}/releases` }, { label: "\u0421\u0438\u043D\u0433\u043B\u044B \u0438 EP", href: `${pageUrl}/singles` }],
+          url: `${pageUrl}/singles`,
+          blocks
+        };
+        outAudios = [];
+        outPlaylists = singles;
+      } else {
+        blocks.push({ id: `fck_banner_${artistId}`, data_type: "artist", layout: { name: "banner" }, actions: [], artists_ids: [artistId] });
+        if (tracks.length) {
+          const tracksAction = makeShowAllAction(headerAction, {
+            targetUrl: `${pageUrl}/top_audios`,
+            sectionId: `${artistId}_tracks`,
+            count: tracks.length,
+            refLayoutName: "triple_stacked_slider",
+            refDataType: "music_audios"
+          });
+          blocks.push(
+            headerBlock(`fck_hdr_tracks_${artistId}`, "\u041F\u043E\u043F\u0443\u043B\u044F\u0440\u043D\u043E\u0435", tracksAction, headerAction),
+            {
+              id: `fck_tracks_${artistId}`,
+              data_type: "music_audios",
+              layout: { name: "triple_stacked_slider" },
+              audios_ids: tracks.map((t) => `${t.owner_id}_${t.id}`),
+              title: "\u041F\u043E\u043F\u0443\u043B\u044F\u0440\u043D\u043E\u0435"
+            }
+          );
+        }
+        if (playlists.length) {
+          const relAction = makeShowAllAction(headerAction, {
+            targetUrl: `${pageUrl}/releases`,
+            sectionId: `${artistId}_releases`,
+            count: playlists.length,
+            refLayoutName: "large_slider",
+            refDataType: "music_playlists"
+          });
+          blocks.push(
+            { id: `fck_sep_${artistId}`, data_type: "none", layout: { name: "separator" } },
+            headerBlock(`fck_hdr_rel_${artistId}`, "\u0420\u0435\u043B\u0438\u0437\u044B", relAction, headerAction),
+            {
+              id: `fck_rel_${artistId}`,
+              data_type: "music_playlists",
+              layout: { name: "large_slider" },
+              playlists_ids: playlists.map((p) => `${p.owner_id}_${p.id}`),
+              title: "\u0420\u0435\u043B\u0438\u0437\u044B"
+            }
+          );
+        }
+        section = {
+          id: `fck_sec_${artistId}`,
+          title: artistRef.name,
+          breadcrumbs: baseCrumbs,
+          url: pageUrl,
+          blocks
+        };
+      }
+      return {
+        response: {
+          catalog: { default_section: section.id, sections: [section] },
+          section,
+          artists: [artistRef],
+          audios: outAudios,
+          playlists: outPlaylists
+        }
+      };
+    }
+    return null;
+  }
+  function findSearchTracksTarget(blocks) {
+    let heading = "";
+    let myTracksIdx = -1;
+    const candidates = [];
+    blocks.forEach((b, idx) => {
+      if (!b || typeof b !== "object") return;
+      const own = [b.title, b.layout?.title].find((t) => typeof t === "string" && t) || "";
+      if (b.data_type === "music_audios" && Array.isArray(b.audios_ids)) {
+        const title = own || heading;
+        if (MY_TRACKS_RE.test(title.trim())) myTracksIdx = idx;
+        else candidates.push(b);
+        heading = "";
+      } else if (own) {
+        heading = own;
+      } else if (b.data_type === "none" && b.layout?.name === "separator") {
+        heading = "";
+      }
+    });
+    const best = candidates.find((b) => b.layout?.name === "triple_stacked_slider") || candidates[0] || null;
+    return { target: best, myTracksIdx };
+  }
+  function matchVirtualArtist(query, names) {
+    if (!names || typeof names.allArtists !== "function") return null;
+    const qa = normArtist(query);
+    const qt = normTitle(query);
+    if (qa.length < 2 && qt.length < 2) return null;
+    const map = names.allArtists();
+    for (const normName of VIRTUAL_ARTISTS) {
+      const artist = map.get(normName);
+      if (!artist) continue;
+      const aliases = VIRTUAL_ALIASES[normName] || [normName];
+      const isArtistQuery = aliases.some((a) => qa === a || qa.length >= 3 && a.startsWith(qa));
+      if (isArtistQuery) {
+        const sorted = [...artist.ownTracks].sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || "").localeCompare(a.date || ""));
+        return { artist, tracks: sorted.slice(0, MAX_SEARCH_TRACKS), isArtistQuery: true };
+      }
+      const matchingTracks = artist.ownTracks.filter((t) => {
+        if (!qt) return false;
+        if (t.norm === qt) return true;
+        if (qt.length >= 3 && (t.norm.startsWith(qt) || t.norm.includes(qt))) return true;
+        const alNorm = t.album ? normTitle(t.album) : "";
+        return qt.length >= 3 && alNorm && (alNorm === qt || alNorm.includes(qt));
+      });
+      if (matchingTracks.length) {
+        matchingTracks.sort((a, b) => (b.norm === qt ? 1 : 0) - (a.norm === qt ? 1 : 0) || (b.year || 0) - (a.year || 0));
+        return { artist, tracks: matchingTracks.slice(0, MAX_SEARCH_TRACKS), isArtistQuery: false };
+      }
+    }
+    return null;
+  }
+  function injectSearchResults(root, names, synthTracks, synthLists, params = {}, info = {}) {
+    const response = root && typeof root === "object" ? root.response : null;
+    if (!response || typeof response !== "object") return 0;
+    const query = typeof params.query === "string" ? params.query.trim() : typeof params.q === "string" ? params.q.trim() : "";
+    if (query.length < 2 || params.start_from) return 0;
+    const sections = Array.isArray(response.catalog?.sections) ? response.catalog.sections : [];
+    if (!sections.length) return 0;
+    const sec = sections[0];
+    const blocks = sec && Array.isArray(sec.blocks) ? sec.blocks : null;
+    if (!blocks || !blocks.length) return 0;
+    if (blocks.every((b) => b && b.data_type === "search_suggestions")) return 0;
+    const hit = matchVirtualArtist(query, names);
+    if (!hit) return 0;
+    const { artist, tracks: matchedTracks } = hit;
+    const artistRef = buildArtistRef(artist);
+    const artistId = artistRef.id;
+    const mark = info.mark === true;
+    let added = 0;
+    response.links ??= [];
+    if (!response.links.some((l) => l && l.id === artistId)) {
+      response.links.push({
+        id: artistId,
+        image: artist.cover ? [{ url: artist.cover, width: 400, height: 400 }] : [],
+        meta: { content_type: "artist", icon: "", track_code: "", additional_entities: [] },
+        subtitle: "\u0418\u0441\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u044C",
+        title: artistRef.name,
+        url: `https://vk.ru/artist/${artistId}`
+      });
+    }
+    const linkBlock = blocks.find((b) => b && b.data_type === "links" && Array.isArray(b.links_ids));
+    if (linkBlock) {
+      if (!linkBlock.links_ids.includes(artistId)) linkBlock.links_ids.unshift(artistId);
+    } else {
+      blocks.unshift(
+        { id: "fck_search_artists_hdr", data_type: "none", layout: { name: "header", title: "\u0410\u0440\u0442\u0438\u0441\u0442\u044B" }, title: "\u0410\u0440\u0442\u0438\u0441\u0442\u044B" },
+        { id: "fck_search_artists", data_type: "links", layout: { name: "slider" }, links_ids: [artistId], title: "\u0410\u0440\u0442\u0438\u0441\u0442\u044B" }
+      );
+    }
+    added++;
+    if (matchedTracks.length) {
+      response.audios ??= [];
+      const trackIds = [];
+      const seenNorm = /* @__PURE__ */ new Set();
+      const now = Date.now();
+      for (const entry of matchedTracks) {
+        if (seenNorm.has(entry.norm)) continue;
+        seenNorm.add(entry.norm);
+        const track = buildTrack(entry, artistRef, now);
+        if (mark) track.title = marked(track.title);
+        const key = synthKey(track.id);
+        synthTracks.set(key, track);
+        if (!response.audios.some((a) => a && a.owner_id === SYNTH_OWNER && a.id === track.id)) response.audios.push(track);
+        trackIds.push(key);
+        added++;
+      }
+      const { target: audioBlock, myTracksIdx } = findSearchTracksTarget(blocks);
+      if (audioBlock) {
+        const fresh = trackIds.filter((id) => !audioBlock.audios_ids.includes(id));
+        audioBlock.audios_ids.unshift(...fresh);
+      } else {
+        const newBlocks = [
+          { id: "fck_search_tracks_hdr", data_type: "none", layout: { name: "header", title: "\u0422\u0440\u0435\u043A\u0438" }, title: "\u0422\u0440\u0435\u043A\u0438" },
+          { id: "fck_search_tracks", data_type: "music_audios", layout: { name: "triple_stacked_slider" }, audios_ids: trackIds, title: "\u0422\u0440\u0435\u043A\u0438" }
+        ];
+        if (myTracksIdx >= 0) blocks.splice(myTracksIdx + 1, 0, ...newBlocks);
+        else blocks.push(...newBlocks);
+      }
+    }
+    const { playlists } = materializeArtist(artist, synthTracks, synthLists, {
+      mark,
+      maxReleases: MAX_SEARCH_RELEASES,
+      maxTracks: MAX_ARTIST_TRACKS
+    });
+    if (playlists.length) {
+      response.playlists ??= [];
+      const plBlock = blocks.find((b) => b && b.data_type === "music_playlists" && Array.isArray(b.playlists_ids));
+      const sample = plBlock?.playlists_ids?.find((x) => typeof x === "string") || "";
+      const useThreePart = sample.split("_").length >= 3;
+      const plIds = [];
+      for (const pl of playlists) {
+        if (!response.playlists.some((p) => p && p.owner_id === SYNTH_OWNER && p.id === pl.id)) response.playlists.push(pl);
+        plIds.push(useThreePart ? `${pl.owner_id}_${pl.id}_fck` : `${pl.owner_id}_${pl.id}`);
+        added++;
+      }
+      if (plBlock) {
+        const fresh = plIds.filter((id) => !plBlock.playlists_ids.includes(id));
+        plBlock.playlists_ids.unshift(...fresh);
+      } else {
+        blocks.push(
+          { id: "fck_search_rel_hdr", data_type: "none", layout: { name: "header", title: "\u0420\u0435\u043B\u0438\u0437\u044B" }, title: "\u0420\u0435\u043B\u0438\u0437\u044B" },
+          { id: "fck_search_rel", data_type: "music_playlists", layout: { name: "large_slider" }, playlists_ids: plIds, title: "\u0420\u0435\u043B\u0438\u0437\u044B" }
+        );
+      }
+    }
+    return added;
   }
 
   // src/core/synthetic.js
@@ -800,15 +1565,17 @@
     return [...wanted.values()];
   }
   var methodOf = (url) => (String(url).split("?")[0].match(/\/method\/([A-Za-z]+\.[A-Za-z]+)$/) || [])[1] || "";
-  function answerMethod(method, params, vkAnswer, tracks, lists) {
+  function answerMethod(method, params, vkAnswer, tracks, lists, names, mark, headerAction) {
     if (method === "audio.getById") {
       if (!tracksAsked(params, tracks).length) return null;
       const done = completeGetById(vkAnswer === void 0 ? "" : JSON.stringify(vkAnswer), params, tracks);
       return done ? JSON.parse(done) : null;
     }
-    return completeRelease(`/method/${method}`, params, lists);
+    const release = completeRelease(`/method/${method}`, params, lists);
+    if (release) return release;
+    return completeArtistPage(`/method/${method}`, params, names, tracks, lists, { mark, headerAction });
   }
-  var concerns = (params, tracks, lists) => !!releaseAsked("", params, lists) || tracksAsked(params, tracks).length > 0;
+  var concerns = (params, tracks, lists, url = "") => !!artistAsked(url, params) || !!releaseAsked("", params, lists) || tracksAsked(params, tracks).length > 0;
   var COVER_URL_RE = /(?:vkuserphoto\.ru|userapi\.com)\/.*\.(?:jpg|jpeg|png|webp)/i;
   function replaceCoverUrls(val, cover) {
     if (typeof val === "string") {
@@ -870,8 +1637,8 @@
     list.push(...missing.map((t) => positionalTrack(t, template, ix)));
     return prefix + JSON.stringify(json);
   }
-  function completeSynthetic(text, url, request, { tracks, lists, template, ix, onAnswer }) {
-    if (!request || !tracks.size && !lists.size) return null;
+  function completeSynthetic(text, url, request, { tracks, lists, names, mark, headerAction, template, ix, onAnswer }) {
+    if (!request || !tracks.size && !lists.size && !names) return null;
     if (methodOf(url) === "batch.call") {
       const requests = batchRequests(request.body);
       if (!requests) return null;
@@ -886,7 +1653,7 @@
         const at = responses.findIndex((r) => r && one.id !== void 0 && r.id === one.id);
         const slot = responses[at === -1 ? i : at];
         if (!slot || typeof slot !== "object") return;
-        const answer2 = answerMethod(one.method, params2, slot.body, tracks, lists);
+        const answer2 = answerMethod(one.method, params2, slot.body, tracks, lists, names, mark, headerAction);
         onAnswer?.(one.method, params2, !!answer2);
         if (!answer2) return;
         slot.body = answer2;
@@ -902,8 +1669,8 @@
       return done;
     }
     const method = methodOf(url);
-    if (!method || method === "audio.getLyrics" || !concerns(params, tracks, lists)) return null;
-    const answer = answerMethod(method, params, tryJson(text), tracks, lists);
+    if (!method || method === "audio.getLyrics" || !concerns(params, tracks, lists, url)) return null;
+    const answer = answerMethod(method, params, tryJson(text), tracks, lists, names, mark, headerAction);
     onAnswer?.(method, params, !!answer);
     return answer ? JSON.stringify(answer) : null;
   }
@@ -1167,16 +1934,58 @@
     const vkSeen = createSeen();
     const albumCovers = createAlbumCovers();
     let template = null;
-    const synthetic = (text, url, request) => state2.enabled && request && (state2.synth.size || state2.synthLists.size) ? completeSynthetic(text, url, request, { tracks: state2.synth, lists: state2.synthLists, template, ix: state2.ix || void 0, onAnswer }) : null;
+    let headerAction = null;
+    const noteHeader = (value) => {
+      const learned = learnHeaderAction(value);
+      if (learned && (!headerAction || learned.score > headerAction.score)) headerAction = learned;
+    };
+    const synthetic = (text, url, request) => state2.enabled && request && (state2.synth.size || state2.synthLists.size || state2.names) ? completeSynthetic(text, url, request, {
+      tracks: state2.synth,
+      lists: state2.synthLists,
+      names: state2.names,
+      mark: state2.mark === true,
+      headerAction,
+      template,
+      ix: state2.ix || void 0,
+      onAnswer
+    }) : null;
     const rootHook = (value, url, request) => {
       if (!state2.enabled || !state2.insert || !state2.names) return false;
+      const params = request?.params || {};
+      const info = { mark: state2.mark === true };
+      if (/catalog\.getAudioSearch/.test(url)) {
+        const added = injectSearchResults(value, state2.names, state2.synth, state2.synthLists, params, info);
+        if (added) {
+          inserted += added;
+          onInserted?.(added, url);
+          onInsertNote?.(url, `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u043F\u043E\u0438\u0441\u043A: ${added}`, "\u043F\u043E\u0438\u0441\u043A");
+        }
+        return added > 0;
+      }
+      if (/batch\.call/.test(url) && value && Array.isArray(value.responses) && request?.body) {
+        const reqs = batchRequests(request.body);
+        if (reqs && reqs.some((r) => r.method === "catalog.getAudioSearch")) {
+          let added = 0;
+          reqs.forEach((one, i) => {
+            if (one.method !== "catalog.getAudioSearch") return;
+            const at = value.responses.findIndex((r) => r && one.id !== void 0 && r.id === one.id);
+            const slot = value.responses[at === -1 ? i : at];
+            if (!slot || typeof slot !== "object" || !slot.body) return;
+            added += injectSearchResults(slot.body, state2.names, state2.synth, state2.synthLists, flatParams(one), info);
+          });
+          if (added) {
+            inserted += added;
+            onInserted?.(added, url);
+            onInsertNote?.(url, `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u043F\u043E\u0438\u0441\u043A: ${added}`, "\u043F\u043E\u0438\u0441\u043A");
+          }
+          return added > 0;
+        }
+      }
+      if (value?.response?.artists?.some((a) => typeof a?.id === "string" && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return false;
       const byList = /audio\.getAudiosByArtist/.test(url);
       const byCatalog = !byList && /catalog\.getAudioArtist/.test(url);
       const bySection = !byList && !byCatalog && /catalog\.getSection/.test(url);
       if (!byList && !byCatalog && !bySection) return false;
-      const params = request?.params || {};
-      const info = {};
-      info.mark = state2.mark === true;
       let n = 0;
       if (byList || byCatalog) {
         n = (byList ? insertIntoArtistList : insertIntoCatalog)(value, state2.names, state2.synth, params, info);
@@ -1384,7 +2193,10 @@
           onRoot: (v) => rootHook(v, url, request),
           onParsed: (v) => {
             parsed = v;
-            if (state2.enabled) albumCovers.note(v, url, request);
+            if (state2.enabled) {
+              albumCovers.note(v, url, request);
+              noteHeader(v);
+            }
           }
         });
         report(url, before, parsed);
@@ -1394,7 +2206,10 @@
       json(value, url, request) {
         const before = { found, patched };
         const ix = state2.ix || DEFAULT_INDEX;
-        if (state2.enabled) albumCovers.note(value, url, request);
+        if (state2.enabled) {
+          albumCovers.note(value, url, request);
+          noteHeader(value);
+        }
         const changed = walk(value, {
           ix,
           onItem: applyItem,

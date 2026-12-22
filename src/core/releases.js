@@ -5,7 +5,7 @@
 // answered here (see completeRelease). Which requests VK makes for that is not documented: the common ones are covered.
 
 import { coverObject } from './audio-item.js'
-import { SYNTH_OWNER, buildTrack, dominantArtist, synthId, synthKey } from './insert.js'
+import { SYNTH_OWNER, buildTrack, dominantArtist, looksLikeWrongArtist, synthId, synthKey } from './insert.js'
 import { marked } from './mark.js'
 import { maskPattern, normArtist, normTitle } from './names.js'
 
@@ -108,6 +108,27 @@ function card(template, group, artist, id, accessKey, mark, now) {
     return p
 }
 
+/** Group an artist's own tracks from the list by album (a track without a known album is its own single). */
+export function groupArtistReleases(entries, artistName) {
+    const groups = new Map()
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        if (!isOwnRelease(entry, artistName)) continue
+        const title = entry.album || entry.title
+        const key = normTitle(title)
+        if (!key) continue
+        let group = groups.get(key)
+        if (!group) groups.set(key, (group = { key, title, cover: entry.cover, year: 0, date: '', single: true, tracks: [] }))
+        if (!group.cover && entry.cover) group.cover = entry.cover
+        if (group.tracks.some(t => t.norm === entry.norm)) continue
+        group.tracks.push(entry)
+        if (entry.year && (!group.year || entry.year < group.year)) group.year = entry.year
+        if (entry.date && (!group.date || entry.date < group.date)) group.date = entry.date
+        // an album as far as Yandex says so: a known release date / year but not marked as a single
+        if ((entry.year || entry.date) && !entry.single) group.single = false
+    }
+    return groups
+}
+
 /**
  * @param {{releases:Set, masked:RegExp[], tracks:Array}} seen what VK showed in this session (see createSeen)
  * @param {Map} tracks registry of added tracks (by key)
@@ -137,24 +158,14 @@ export function insertReleases(root, names, seen, tracks, lists, info = {}) {
     const singles = own.find(r => SINGLES.test(r.title)) ?? own.filter(r => !NOT_SINGLES.test(r.title)).sort(byLength)[0]
     if (!singles) return (info.reason = 'нет подходящего блока релизов этого артиста'), 0
     const albums = own.find(r => ALBUMS.test(r.title) && r !== singles)
+    const artistEntries = names.forArtist(artist.name)
+    const ownEntries = artistEntries.filter(entry => isOwnRelease(entry, artist.name))
+    const realAudios = Array.isArray(response.audios) ? response.audios.filter(a => a && a.owner_id !== SYNTH_OWNER) : []
+    const vkTitles = [...playlists.filter(p => p.owner_id !== SYNTH_OWNER), ...realAudios].map(x => x.title)
+    if (looksLikeWrongArtist(vkTitles, ownEntries)) return (info.reason = `чужой тёзка «${artist.name}»`), 0
 
     // the list's tracks of the artist, one group per album (a track without a known album is its own single)
-    const groups = new Map()
-    for (const entry of names.forArtist(artist.name)) {
-        if (!isOwnRelease(entry, artist.name)) continue
-        const title = entry.album || entry.title
-        const key = normTitle(title)
-        if (!key) continue
-        let group = groups.get(key)
-        if (!group) groups.set(key, (group = { key, title, cover: entry.cover, year: 0, date: '', single: true, tracks: [] }))
-        if (!group.cover && entry.cover) group.cover = entry.cover
-        if (group.tracks.some(t => t.norm === entry.norm)) continue
-        group.tracks.push(entry)
-        if (entry.year && (!group.year || entry.year < group.year)) group.year = entry.year
-        if (entry.date && (!group.date || entry.date < group.date)) group.date = entry.date
-        // an album as far as Yandex says so: a known release date / year but not marked as a single
-        if ((entry.year || entry.date) && !entry.single) group.single = false
-    }
+    const groups = groupArtistReleases(artistEntries, artist.name)
     const missing = [...groups.values()].filter(g => !hasRelease(seen, g.key) && !g.tracks.every(t => hasTrack(seen, t.norm, artist.name)))
     if (!missing.length) return (info.reason = `альбомы артиста «${artist.name}» из списка: ${groups.size}, все уже есть в ВК`), 0
     missing.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || '').localeCompare(a.date || ''))
@@ -203,10 +214,16 @@ function placeFor(ids, byId, card) {
     return at === -1 ? ids.length : at
 }
 
+const IGNORED_REF_KEYS = new Set(['ref', 'prev_screen', 'context', 'from'])
+
 /** Which added release a request asks about, or null. */
 export function releaseAsked(href, params, lists) {
     if (!lists.size) return null
-    const texts = [String(href || ''), ...Object.values(params || {}).map(String)]
+    const texts = [String(href || '').split('?')[0]]
+    for (const [k, v] of Object.entries(params || {})) {
+        if (IGNORED_REF_KEYS.has(k)) continue
+        texts.push(String(v))
+    }
     for (const text of texts) {
         for (const m of text.matchAll(/-1999999999_(\d{9})/g)) {
             const hit = lists.get(synthKey(Number(m[1])))

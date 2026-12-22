@@ -32,8 +32,8 @@ export const synthKey = id => `${SYNTH_OWNER}_${id}`
 /** An id in the reserved range, the same for the same text on every load. */
 export const synthId = text => SYNTH_BASE + hash(text)
 
-/** Does this text (a request body or a query string) mention one of the added tracks? */
-export const mentionsSynthetic = text => typeof text === 'string' && text.includes('1999999999')
+/** Does this text (a request body or a query string) mention one of the added tracks or virtual artist? */
+export const mentionsSynthetic = text => typeof text === 'string' && (text.includes('1999999999') || text.includes('fck_artist_'))
 
 /** Convert a string, URLSearchParams, or FormData body to a form-encoded string. Never throws. */
 export function bodyToString(body) {
@@ -132,10 +132,40 @@ export function dominantArtist(items) {
 }
 
 /** Does this track belong to `artistName` (primary artist or album owner), rather than being a guest feature? */
-function isOwnTrack(entry, artistName) {
+export function isOwnTrack(entry, artistName) {
     const primary = entry.primaryArtist || normArtist(entry.artists?.[0])
     if (primary === artistName) return true
     return Array.isArray(entry.albumArtists) && entry.albumArtists.includes(artistName)
+}
+
+const HAS_CYRILLIC = /[а-яё]/i
+
+/** Detect obvious namesake collisions (e.g. German/Danish «Face» vs Russian «FACE»). */
+export function looksLikeWrongArtist(vkTitles, listEntries) {
+    const realVk = (Array.isArray(vkTitles) ? vkTitles : []).filter(t => typeof t === 'string' && t.trim())
+    const vkNorms = new Set(realVk.map(normTitle).filter(Boolean))
+    if (vkNorms.size < 4) return false
+    const listRaw = []
+    const listNorms = new Set()
+    for (const e of Array.isArray(listEntries) ? listEntries : []) {
+        if (!e || typeof e !== 'object') continue
+        if (typeof e.title === 'string' && e.title.trim()) {
+            listRaw.push(e.title)
+            const nt = e.norm || normTitle(e.title)
+            if (nt) listNorms.add(nt)
+        }
+        if (typeof e.album === 'string' && e.album.trim()) {
+            const na = normTitle(e.album)
+            if (na) listNorms.add(na)
+        }
+    }
+    if (listNorms.size < 3) return false
+    for (const n of vkNorms) if (listNorms.has(n)) return false
+    const vkCyr = realVk.filter(t => HAS_CYRILLIC.test(t)).length / realVk.length
+    const listCyr = listRaw.length ? listRaw.filter(t => HAS_CYRILLIC.test(t)).length / listRaw.length : 0
+    if (listCyr >= 0.4 && vkCyr === 0) return true
+    if (listCyr === 0 && vkCyr >= 0.6) return true
+    return false
 }
 
 /** The list's tracks of an artist that none of `shown` (VK objects) has by title; at most `limit`, as new objects, not yet registered. */
@@ -168,6 +198,9 @@ export function insertIntoArtistList(root, names, registry, request = {}, info =
     if (Number(request.offset) > 0) return (info.reason = 'не первая страница'), 0
     const artist = dominantArtist(items)
     if (!artist) return (info.reason = 'артист не определён'), 0
+    const ownEntries = names.forArtist(artist.name).filter(entry => isOwnTrack(entry, artist.name))
+    const vkTitles = items.filter(it => it && it.owner_id !== SYNTH_OWNER).map(it => it.title)
+    if (looksLikeWrongArtist(vkTitles, ownEntries)) return (info.reason = `чужой тёзка «${artist.name}»`), 0
     const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT, info.mark === true)
     if (!tracks.length) return (info.reason = `в списке треков артиста «${artist.name}»: ${known}, все уже есть в ВК`), 0
     for (const t of tracks) {
@@ -214,6 +247,10 @@ export function insertIntoCatalog(root, names, registry, request = {}, info = {}
 
     const artist = dominantArtist(audios)
     if (!artist) return (info.reason = 'артист не определён'), 0
+    const ownEntries = names.forArtist(artist.name).filter(entry => isOwnTrack(entry, artist.name))
+    const playlists = Array.isArray(response.playlists) ? response.playlists : []
+    const vkTitles = [...audios, ...playlists].filter(it => it && it.owner_id !== SYNTH_OWNER).map(it => it.title)
+    if (looksLikeWrongArtist(vkTitles, ownEntries)) return (info.reason = `чужой тёзка «${artist.name}»`), 0
     const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG, info.mark === true)
     if (!tracks.length) return (info.reason = `в списке треков артиста «${artist.name}»: ${known}, все уже есть в ВК`), 0
     for (const t of tracks) {

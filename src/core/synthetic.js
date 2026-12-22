@@ -6,6 +6,7 @@
 import { DEFAULT_INDEX, playlistSlotIndexes } from './audio-item.js'
 import { SYNTH_OWNER, bodyToString, completeGetById, synthKey } from './insert.js'
 import { completeRelease, releaseAsked } from './releases.js'
+import { artistAsked, completeArtistPage } from './artists.js'
 
 const tryJson = text => {
     try {
@@ -70,17 +71,19 @@ function tracksAsked(params, tracks) {
 const methodOf = url => (String(url).split('?')[0].match(/\/method\/([A-Za-z]+\.[A-Za-z]+)$/) || [])[1] || ''
 
 /** The answer to one API method, or null when it is not about something added (or the method is not known). */
-function answerMethod(method, params, vkAnswer, tracks, lists) {
+function answerMethod(method, params, vkAnswer, tracks, lists, names, mark, headerAction) {
     if (method === 'audio.getById') {
         if (!tracksAsked(params, tracks).length) return null
         const done = completeGetById(vkAnswer === undefined ? '' : JSON.stringify(vkAnswer), params, tracks)
         return done ? JSON.parse(done) : null
     }
-    return completeRelease(`/method/${method}`, params, lists)
+    const release = completeRelease(`/method/${method}`, params, lists)
+    if (release) return release
+    return completeArtistPage(`/method/${method}`, params, names, tracks, lists, { mark, headerAction })
 }
 
-/** Is this request about an added release or track at all? */
-const concerns = (params, tracks, lists) => !!releaseAsked('', params, lists) || tracksAsked(params, tracks).length > 0
+/** Is this request about an added release, track, or virtual artist at all? */
+const concerns = (params, tracks, lists, url = '') => !!artistAsked(url, params) || !!releaseAsked('', params, lists) || tracksAsked(params, tracks).length > 0
 
 const COVER_URL_RE = /(?:vkuserphoto\.ru|userapi\.com)\/.*\.(?:jpg|jpeg|png|webp)/i
 
@@ -159,8 +162,8 @@ function completeReload(text, params, tracks, template, ix) {
  * @param {{tracks:Map, lists:Map, template?:any[], ix?:object, onAnswer?:(method:string, params:object, answered:boolean)=>void}} about
  * @returns {string|null} the answer to give the page instead, or null when nothing applies
  */
-export function completeSynthetic(text, url, request, { tracks, lists, template, ix, onAnswer }) {
-    if (!request || (!tracks.size && !lists.size)) return null
+export function completeSynthetic(text, url, request, { tracks, lists, names, mark, headerAction, template, ix, onAnswer }) {
+    if (!request || (!tracks.size && !lists.size && !names)) return null
     if (methodOf(url) === 'batch.call') {
         const requests = batchRequests(request.body)
         if (!requests) return null
@@ -175,7 +178,7 @@ export function completeSynthetic(text, url, request, { tracks, lists, template,
             const at = responses.findIndex(r => r && one.id !== undefined && r.id === one.id)
             const slot = responses[at === -1 ? i : at]
             if (!slot || typeof slot !== 'object') return
-            const answer = answerMethod(one.method, params, slot.body, tracks, lists)
+            const answer = answerMethod(one.method, params, slot.body, tracks, lists, names, mark, headerAction)
             onAnswer?.(one.method, params, !!answer)
             if (!answer) return
             slot.body = answer
@@ -191,8 +194,8 @@ export function completeSynthetic(text, url, request, { tracks, lists, template,
         return done
     }
     const method = methodOf(url)
-    if (!method || method === 'audio.getLyrics' || !concerns(params, tracks, lists)) return null
-    const answer = answerMethod(method, params, tryJson(text), tracks, lists)
+    if (!method || method === 'audio.getLyrics' || !concerns(params, tracks, lists, url)) return null
+    const answer = answerMethod(method, params, tryJson(text), tracks, lists, names, mark, headerAction)
     onAnswer?.(method, params, !!answer)
     return answer ? JSON.stringify(answer) : null
 }

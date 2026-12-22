@@ -1,4 +1,15 @@
 {
   "schema": 1,
-  "tracks": {}
+  "tracks": {},
+  "byName": [
+    {
+      "title": "Артур",
+      "artists": ["163ONMYNECK", "MAYOT"],
+      "url": "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/tracks/163onmyneck-artur.mp3",
+      "durationSec": 150,
+      "album": "NO OFFENCE",
+      "albumArtists": ["163ONMYNECK"],
+      "year": 2023
+    }
+  ]
 }

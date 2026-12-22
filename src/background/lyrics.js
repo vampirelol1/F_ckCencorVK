@@ -8,7 +8,7 @@ const MAX_BYTES = 300 * 1024
 const MAX_CACHED = 2500
 const MISS_TTL_MS = 10 * 60 * 1000
 const PROVIDER_TIMEOUT_MS = 4000
-const LRC_RED_CLIENT = 'FckCensorVK/0.5.1 (https://github.com/fcensor-data/FkCensorData)'
+const LRC_RED_CLIENT = 'FckCensorVK/0.5.2 (https://github.com/fcensor-data/FkCensorData)'
 const lyricsMisses = new Map()
 
 export const isLyricsAddress = url => {

@@ -4,7 +4,8 @@
 // when the host is blocked. Here the last good list stays in storage and keeps working, a refresh is conditional
 // (ETag / 304), and a failed refresh only records the error.
 
-import { compileList, compileYandexList, isYandexList, safeUrl } from '../core/list.js'
+import { compileExtraNames, compileList, compileYandexList, isYandexList, safeUrl } from '../core/list.js'
+import { buildNameEntries } from '../core/names.js'
 import { rebuildNames, resolveNames } from './names.js'
 import { DEFAULT_SETTINGS, isListReady, normalizeSettings } from '../core/settings.js'
 import { loadLyrics, searchLyrics } from './lyrics.js'
@@ -35,7 +36,11 @@ async function getMeta() {
     return remote_meta || {}
 }
 
-const clearList = () => chrome.storage.local.set({ remote_entries: [], native_entries: [], remote_meta: {}, yandex_candidates: [], remote_names: [], yandex_meta: {} })
+const clearList = async () => {
+    await chrome.storage.local.set({ native_entries: [], remote_meta: {}, yandex_candidates: [], yandex_meta: {} })
+    await publishRemote()
+    await rebuildNames()
+}
 
 const setMeta = patch => getMeta().then(meta => chrome.storage.local.set({ remote_meta: { ...meta, ...patch } }))
 
@@ -74,14 +79,22 @@ export async function refreshExtras({ force = false } = {}) {
         if (response.status === 304) return await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: '' } })
         if (response.status === 404) {
             // no such file yet: nothing to add
-            await chrome.storage.local.set({ extra_entries: [], extra_meta: { checkedAt: Date.now(), count: 0, error: '' } })
+            await chrome.storage.local.set({ extra_entries: [], extra_names: [], extra_meta: { checkedAt: Date.now(), count: 0, error: '' } })
         } else {
             if (!response.ok) throw new Error(`HTTP ${response.status}`)
             if (Number(response.headers.get('content-length')) > MAX_BYTES) throw new Error('Файл замен слишком большой')
             const text = await response.text()
             if (text.length > MAX_BYTES) throw new Error('Файл замен слишком большой')
-            const { entries } = compileList(JSON.parse(text), { extVersion: chrome.runtime.getManifest().version })
-            await chrome.storage.local.set({ extra_entries: [...entries], extra_meta: { etag: response.headers.get('etag') || '', checkedAt: Date.now(), count: entries.size, error: '' } })
+            const json = JSON.parse(text)
+            const extVersion = chrome.runtime.getManifest().version
+            const { entries } = compileList(json, { extVersion })
+            const { candidates: extraCandidates } = compileExtraNames(json, { extVersion })
+            const { entries: extraNames } = buildNameEntries(extraCandidates, {})
+            await chrome.storage.local.set({
+                extra_entries: [...entries],
+                extra_names: extraNames,
+                extra_meta: { etag: response.headers.get('etag') || '', checkedAt: Date.now(), count: entries.size + extraNames.length, error: '' },
+            })
         }
     } catch (error) {
         // keep what we have
@@ -89,6 +102,7 @@ export async function refreshExtras({ force = false } = {}) {
         await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: String((error && error.message) || error) } })
     } finally {
         await publishRemote()
+        await rebuildNames()
     }
 }
 

@@ -70,6 +70,40 @@ export function maskPattern(title) {
 }
 
 /** A VK track that is a stub (a second long) says nothing about the length of the real one. */
+const GENERIC_ALBUM_ARTISTS = new Set(['various artists', 'сборник', 'va', 'various'])
+const ALIAS_MAP = {
+    'фейс': 'face',
+    'оксимирон': 'oxxxymiron',
+    'окси': 'oxxxymiron',
+    'моргенштерн': 'morgenshtern',
+    'морген': 'morgenshtern',
+    'нойз мс': 'noize mc',
+    'нойз': 'noize mc',
+    'айспик': 'ic3peak',
+    'каста': 'каста',
+    'скриптонит': 'скриптонит',
+}
+const RU_TO_LAT = {
+    а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y',
+    к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f',
+    х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+}
+function ruToLat(text) {
+    let out = ''
+    for (const ch of text) out += ch in RU_TO_LAT ? RU_TO_LAT[ch] : ch
+    return out
+}
+function queryVariants(raw) {
+    const q = normArtist(raw)
+    if (q.length < 2) return []
+    const set = new Set([q])
+    if (ALIAS_MAP[q]) set.add(ALIAS_MAP[q])
+    if (/[а-яё]/i.test(q) && q.length >= 3) {
+        const lat = ruToLat(q)
+        if (lat && lat !== q) set.add(lat)
+    }
+    return [...set]
+}
 const STUB_SECONDS = 3
 
 const unique = list => [...new Set(list.filter(Boolean))]
@@ -127,8 +161,78 @@ export function createNameIndex(entries = []) {
     }
     const memo = new Map()
     let byArtist = null
+    let artistCatalog = null
+    let allTracksUnique = null
     let all = null
     let albums = null
+
+    function ensureArtists() {
+        if (byArtist && artistCatalog && allTracksUnique) return
+        byArtist = new Map()
+        artistCatalog = new Map()
+        allTracksUnique = []
+        const seen = new Set()
+        const displayCounts = new Map()
+        for (const list of byTitle.values()) {
+            for (const e of list) {
+                if (!e.u || seen.has(e.u) || typeof e.T !== 'string' || !e.T || !Array.isArray(e.A) || !e.A.length) continue
+                seen.add(e.u)
+                const aa = Array.isArray(e.aa) ? e.aa : []
+                const track = {
+                    title: e.T,
+                    artists: e.A,
+                    primaryArtist: normArtist(e.A[0]),
+                    albumArtists: aa,
+                    albumType: typeof e.at === 'string' ? e.at : '',
+                    durationSec: e.d,
+                    url: e.u,
+                    norm: e.t,
+                    cover: e.cv || '',
+                    album: e.al || '',
+                    year: e.y || 0,
+                    date: e.rd || '',
+                    single: e.at === 'single',
+                    lyrics: typeof e.ly === 'string' ? e.ly : '',
+                }
+                allTracksUnique.push(track)
+                for (let idx = 0; idx < e.a.length; idx++) {
+                    const a = e.a[idx]
+                    const bucket = byArtist.get(a)
+                    if (bucket) bucket.push(track)
+                    else byArtist.set(a, [track])
+                    const written = e.A.find(w => normArtist(w) === a)
+                    if (written) {
+                        let dc = displayCounts.get(a)
+                        if (!dc) displayCounts.set(a, (dc = new Map()))
+                        dc.set(written, (dc.get(written) || 0) + 1)
+                    }
+                }
+            }
+        }
+        for (const [normName, tracks] of byArtist) {
+            if (GENERIC_ALBUM_ARTISTS.has(normName)) continue
+            const ownTracks = tracks.filter(t => t.albumType !== 'compilation' && (t.primaryArtist === normName || (t.albumArtists.length > 0 && t.albumArtists.includes(normName))))
+            if (!ownTracks.length) continue
+            const dc = displayCounts.get(normName)
+            let displayName = ownTracks[0].artists.find(w => normArtist(w) === normName) || ownTracks[0].artists[0]
+            if (dc) {
+                let bestCount = -1
+                for (const [name, c] of dc) {
+                    if (c > bestCount) {
+                        displayName = name
+                        bestCount = c
+                    }
+                }
+            }
+            const sortedForCover = ownTracks.filter(t => t.cover).sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || '').localeCompare(a.date || ''))
+            artistCatalog.set(normName, {
+                normName,
+                displayName,
+                cover: sortedForCover[0]?.cover || '',
+                ownTracks,
+            })
+        }
+    }
 
     const toPatch = (e, masked) => {
         const patch = e.u ? { url: e.u } : {} // an entry without an address only knows the real title
@@ -180,38 +284,62 @@ export function createNameIndex(entries = []) {
          * @returns {{title:string, artists:string[], durationSec:number, url:string, norm:string[]}[]}
          */
         forArtist(artist) {
-            if (!byArtist) {
-                byArtist = new Map()
-                const seen = new Set()
-                for (const list of byTitle.values()) {
-                    for (const e of list) {
-                        if (!e.u || seen.has(e.u) || typeof e.T !== 'string' || !e.T || !Array.isArray(e.A) || !e.A.length) continue
-                        seen.add(e.u)
-                        const track = {
-                            title: e.T,
-                            artists: e.A,
-                            primaryArtist: normArtist(e.A[0]),
-                            albumArtists: Array.isArray(e.aa) ? e.aa : [],
-                            albumType: typeof e.at === 'string' ? e.at : '',
-                            durationSec: e.d,
-                            url: e.u,
-                            norm: e.t,
-                            cover: e.cv || '',
-                            album: e.al || '',
-                            year: e.y || 0,
-                            date: e.rd || '',
-                            single: e.at === 'single',
-                            lyrics: typeof e.ly === 'string' ? e.ly : '',
-                        }
-                        for (const a of e.a) {
-                            const bucket = byArtist.get(a)
-                            if (bucket) bucket.push(track)
-                            else byArtist.set(a, [track])
-                        }
-                    }
-                }
-            }
+            ensureArtists()
             return byArtist.get(normArtist(artist)) || []
+        },
+        /** Map of normalized artist name -> { normName, displayName, cover, ownTracks } for artists that own tracks in the list. */
+        allArtists() {
+            ensureArtists()
+            return artistCatalog
+        },
+        /** Search own-catalog artists by query (with basic Russian-to-Latin / alias matching, e.g. «фейс» -> FACE). */
+        searchArtists(query, limit = 5) {
+            const variants = queryVariants(query)
+            if (!variants.length) return []
+            ensureArtists()
+            const scored = []
+            for (const info of artistCatalog.values()) {
+                const name = info.normName
+                let score = 0
+                for (const v of variants) {
+                    if (name === v) score = Math.max(score, 100)
+                    else if (v.length >= 2 && name.startsWith(v)) score = Math.max(score, 70)
+                    else if (v.length >= 3 && ` ${name}`.includes(` ${v}`)) score = Math.max(score, 50)
+                }
+                if (score > 0) scored.push({ info, score, count: info.ownTracks.length })
+            }
+            scored.sort((a, b) => b.score - a.score || b.count - a.count)
+            return scored.slice(0, limit).map(x => x.info)
+        },
+        /** Search own-catalog tracks by title or artist query. */
+        searchTracks(query, limit = 15) {
+            const qt = normTitle(query)
+            const variants = queryVariants(query)
+            if (qt.length < 2 && !variants.length) return []
+            ensureArtists()
+            const variantSet = new Set(variants)
+            const matchedArtists = new Map()
+            for (const a of this.searchArtists(query, 5)) {
+                matchedArtists.set(a.normName, variantSet.has(a.normName) ? 90 : 65)
+            }
+            const seenNorm = new Set()
+            const scored = []
+            for (const track of allTracksUnique) {
+                if (track.albumType === 'compilation') continue
+                let score = 0
+                if (qt && track.norm === qt) score = 100
+                else if (qt.length >= 2 && track.norm.startsWith(qt)) score = 75
+                else if (qt.length >= 3 && track.norm.includes(qt)) score = 55
+                const artistScore = matchedArtists.get(track.primaryArtist) || 0
+                if (artistScore > score) score = artistScore
+                if (!score) continue
+                const dedup = `${track.primaryArtist}\u0000${track.norm}`
+                if (seenNorm.has(dedup)) continue
+                seenNorm.add(dedup)
+                scored.push({ track, score, year: track.year || 0 })
+            }
+            scored.sort((a, b) => b.score - a.score || b.year - a.year)
+            return scored.slice(0, limit).map(x => x.track)
         },
         /** Address of the lyrics file of a VK track (same rules as for the audio, the title may be masked), or null. */
         lyricsFor(title, artist, duration) {
