@@ -10,6 +10,72 @@
       "album": "NO OFFENCE",
       "albumArtists": ["163ONMYNECK"],
       "year": 2023
+    },
+    {
+      "title": "Жизнь",
+      "artists": ["FACE"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000167",
+      "durationSec": 123,
+      "album": "HATE LOVE",
+      "albumArtists": ["FACE"],
+      "year": 2017,
+      "date": "2017-04-08",
+      "cover": "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+    },
+    {
+      "title": "Антидепрессант",
+      "artists": ["FACE"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000165",
+      "durationSec": 120,
+      "album": "HATE LOVE",
+      "albumArtists": ["FACE"],
+      "year": 2017,
+      "date": "2017-04-08",
+      "cover": "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+    },
+    {
+      "title": "Если рэп не даст мне денег",
+      "artists": ["FACE"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000161",
+      "durationSec": 131,
+      "album": "HATE LOVE",
+      "albumArtists": ["FACE"],
+      "year": 2017,
+      "date": "2017-04-08",
+      "cover": "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+    },
+    {
+      "title": "В комнатах тьмы",
+      "artists": ["FACE"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000162",
+      "durationSec": 178,
+      "album": "HATE LOVE",
+      "albumArtists": ["FACE"],
+      "year": 2017,
+      "date": "2017-04-08",
+      "cover": "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+    },
+    {
+      "title": "Жизнь после смерти",
+      "artists": ["FACE"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000163",
+      "durationSec": 24,
+      "album": "HATE LOVE",
+      "albumArtists": ["FACE"],
+      "year": 2017,
+      "date": "2017-04-08",
+      "cover": "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+    },
+    {
+      "title": "Дик пик (Бонус-трек)",
+      "artists": ["FACE"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000164",
+      "durationSec": 193,
+      "album": "HATE LOVE",
+      "albumArtists": ["FACE"],
+      "year": 2017,
+      "date": "2017-04-08",
+      "cover": "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
     }
   ]
 }
