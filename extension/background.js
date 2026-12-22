@@ -783,7 +783,7 @@
   var MAX_CACHED = 2500;
   var MISS_TTL_MS = 10 * 60 * 1e3;
   var PROVIDER_TIMEOUT_MS = 4e3;
-  var LRC_RED_CLIENT = "FckCensorVK/0.5.0.1 (https://github.com/fcensor-data/FkCensorData)";
+  var LRC_RED_CLIENT = "FckCensorVK/0.5.1 (https://github.com/fcensor-data/FkCensorData)";
   var lyricsMisses = /* @__PURE__ */ new Map();
   var isLyricsAddress = (url) => {
     try {

@@ -10,6 +10,7 @@
 //  * a slot is only overwritten when it already holds a value of the same type.
 
 import { trackKey } from './ids.js'
+import { unmarked } from './mark.js'
 
 export const DEFAULT_INDEX = Object.freeze({ id: 0, owner: 1, url: 2, title: 3, artist: 4, duration: 5, covers: 14, subtitle: 16 })
 
@@ -204,4 +205,20 @@ export function patchObject(o, p) {
     if (p.albumTitle && o.album !== null && typeof o.album === 'object' && typeof o.album.title === 'string' && o.album.title.includes('*')) set2(o.album, 'title', p.albumTitle)
     if (p.subtitle !== undefined && typeof o.subtitle === 'string') set('subtitle', p.subtitle)
     return n
+}
+
+/** Extract normalized metadata from VK's `getAudioPlayer().getCurrentAudio()` positional tuple. */
+export function currentTrackFromTuple(cur) {
+    if (!Array.isArray(cur) || cur.length < 5) return null
+    const id = Number(cur[0])
+    const ownerId = Number(cur[1])
+    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(ownerId) || ownerId === 0) return null
+    const key = trackKey(ownerId, id)
+    if (!key) return null
+    return {
+        key,
+        title: typeof cur[3] === 'string' ? unmarked(cur[3]).trim().slice(0, 200) : '',
+        artist: typeof cur[4] === 'string' ? cur[4].trim().slice(0, 200) : '',
+        durationSec: Number(cur[5]) > 0 ? Math.round(Number(cur[5])) : 0,
+    }
 }

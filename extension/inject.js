@@ -9,6 +9,15 @@
     return isTrackKey(key) ? key : null;
   }
 
+  // src/core/mark.js
+  var MARK = " \u21C4";
+  function marked(title) {
+    return typeof title === "string" && title && !title.endsWith(MARK) ? title + MARK : title;
+  }
+  function unmarked(title) {
+    return typeof title === "string" && title.endsWith(MARK) ? title.slice(0, -MARK.length) : title;
+  }
+
   // src/core/audio-item.js
   var DEFAULT_INDEX = Object.freeze({ id: 0, owner: 1, url: 2, title: 3, artist: 4, duration: 5, covers: 14, subtitle: 16 });
   var INT_LIKE = /^-?\d{1,20}$/;
@@ -146,14 +155,19 @@
     if (p.subtitle !== void 0 && typeof o.subtitle === "string") set("subtitle", p.subtitle);
     return n;
   }
-
-  // src/core/mark.js
-  var MARK = " \u21C4";
-  function marked(title) {
-    return typeof title === "string" && title && !title.endsWith(MARK) ? title + MARK : title;
-  }
-  function unmarked(title) {
-    return typeof title === "string" && title.endsWith(MARK) ? title.slice(0, -MARK.length) : title;
+  function currentTrackFromTuple(cur) {
+    if (!Array.isArray(cur) || cur.length < 5) return null;
+    const id = Number(cur[0]);
+    const ownerId = Number(cur[1]);
+    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(ownerId) || ownerId === 0) return null;
+    const key = trackKey(ownerId, id);
+    if (!key) return null;
+    return {
+      key,
+      title: typeof cur[3] === "string" ? unmarked(cur[3]).trim().slice(0, 200) : "",
+      artist: typeof cur[4] === "string" ? cur[4].trim().slice(0, 200) : "",
+      durationSec: Number(cur[5]) > 0 ? Math.round(Number(cur[5])) : 0
+    };
   }
 
   // src/core/text.js
@@ -2691,6 +2705,14 @@
       patchServerRenderedRows();
     } else if (message.t === "report-request") {
       emit(document, EVT_TO_EXT, { t: "report", id: message.id, data: { ...probe.snapshot(), engine: engine.stats } });
+    } else if (message.t === "current-track-request") {
+      let track = null;
+      try {
+        track = currentTrackFromTuple(window.getAudioPlayer?.()?.getCurrentAudio?.());
+      } catch {
+        track = null;
+      }
+      emit(document, EVT_TO_EXT, { t: "current-track", id: message.id, track });
     } else if (message.t === "lyrics") {
       const waiter = lyricWaiters.get(message.id);
       if (waiter) {

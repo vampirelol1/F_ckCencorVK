@@ -1,7 +1,7 @@
 // Entry point of the page-side script (world: MAIN, run_at: document_start).
 // Holds a replica of the merged override table and applies it synchronously to responses.
 
-import { DEFAULT_INDEX } from '../core/audio-item.js'
+import { DEFAULT_INDEX, currentTrackFromTuple } from '../core/audio-item.js'
 import { createEngine } from '../core/engine.js'
 import { createNameIndex } from '../core/names.js'
 import { EVT_TO_EXT, EVT_TO_PAGE, emit, listen } from '../core/protocol.js'
@@ -119,6 +119,14 @@ listen(document, EVT_TO_PAGE, message => {
     } else if (message.t === 'report-request') {
         // answer with the diagnostics snapshot (no titles, no ids, no query strings; see probe.js)
         emit(document, EVT_TO_EXT, { t: 'report', id: message.id, data: { ...probe.snapshot(), engine: engine.stats } })
+    } else if (message.t === 'current-track-request') {
+        let track = null
+        try {
+            track = currentTrackFromTuple(window.getAudioPlayer?.()?.getCurrentAudio?.())
+        } catch {
+            track = null
+        }
+        emit(document, EVT_TO_EXT, { t: 'current-track', id: message.id, track })
     } else if (message.t === 'lyrics') {
         const waiter = lyricWaiters.get(message.id)
         if (waiter) {

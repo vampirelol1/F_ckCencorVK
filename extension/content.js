@@ -509,13 +509,16 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
       audio.src = url;
     });
   }
-  function createEditor({ local: local2, store: store2, getSeen }) {
+  function createEditor({ local: local2, store: store2, getSeen, getCurrentTrack }) {
     let host = null;
     let root = null;
     let tab = "edit";
     let draftKey = "";
+    let playingTrack = null;
+    let openSeq = 0;
     let flash = null;
     const close = () => {
+      openSeq++;
       host?.remove();
       host = root = null;
       document.removeEventListener("keydown", onKey, true);
@@ -524,6 +527,7 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
       if (e.key === "Escape") close();
     };
     function open(key) {
+      const seq = ++openSeq;
       if (key) {
         draftKey = key;
         tab = "edit";
@@ -537,6 +541,15 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
         document.addEventListener("keydown", onKey, true);
       }
       render();
+      if (!key && typeof getCurrentTrack === "function") {
+        getCurrentTrack().then((cur) => {
+          if (seq !== openSeq || !host || !cur?.key) return;
+          playingTrack = cur;
+          draftKey = cur.key;
+          tab = "edit";
+          render();
+        });
+      }
     }
     function render() {
       for (const node of [...root.childNodes]) if (node.nodeName !== "STYLE") node.remove();
@@ -596,6 +609,8 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
         const mine = key ? local2.get(key) : null;
         const remote = key ? store2.getRemote(key) : null;
         const seen2 = key ? getSeen().find((s) => s.key === key) : null;
+        const isPlaying = !!(playingTrack && key && playingTrack.key === key);
+        const meta = seen2 || (isPlaying ? playingTrack : null);
         const base = mine?.patch ?? {};
         title.value = base.title ?? "";
         artist.value = base.artist ?? "";
@@ -609,11 +624,11 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
         file.value = "";
         del.disabled = !mine;
         const parts = [];
-        if (seen2) parts.push(`\u041E\u0440\u0438\u0433\u0438\u043D\u0430\u043B: ${decodeEntities(seen2.title)} \u2014 ${decodeEntities(seen2.artist)}`);
+        if (meta) parts.push(`${isPlaying ? "\u0421\u0435\u0439\u0447\u0430\u0441 \u0438\u0433\u0440\u0430\u0435\u0442" : "\u041E\u0440\u0438\u0433\u0438\u043D\u0430\u043B"}: ${decodeEntities(meta.title)} \u2014 ${decodeEntities(meta.artist)}`);
         if (remote) parts.push("\u0414\u043B\u044F \u044D\u0442\u043E\u0433\u043E \u0442\u0440\u0435\u043A\u0430 \u0435\u0441\u0442\u044C \u043F\u043E\u0434\u043C\u0435\u043D\u0430 \u0438\u0437 \u043E\u0431\u0449\u0435\u0433\u043E \u0441\u043F\u0438\u0441\u043A\u0430");
         info.textContent = parts.join(" \xB7 ") || (key ? "\u0422\u0440\u0435\u043A \u043F\u043E\u043A\u0430 \u043D\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u043B\u0441\u044F \u043D\u0430 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0435 \u2014 \u044D\u0442\u043E \u043D\u043E\u0440\u043C\u0430\u043B\u044C\u043D\u043E." : "");
-        if (seen2 && !title.value) title.placeholder = decodeEntities(seen2.title);
-        if (seen2 && !artist.value) artist.placeholder = decodeEntities(seen2.artist);
+        if (meta && !title.value) title.placeholder = decodeEntities(meta.title);
+        if (meta && !artist.value) artist.placeholder = decodeEntities(meta.artist);
       }
       let lastKey = parseTrackRef(draftKey);
       keyInput.addEventListener("change", () => {
@@ -666,14 +681,26 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
         say("\u041F\u043E\u0434\u043C\u0435\u043D\u0430 \u0443\u0434\u0430\u043B\u0435\u043D\u0430, \u0442\u0440\u0435\u043A \u0432\u0435\u0440\u043D\u0443\u043B\u0441\u044F \u043A \u043E\u0440\u0438\u0433\u0438\u043D\u0430\u043B\u0443.", "ok");
       });
       const report = h("button", {}, "\u0421\u043E\u043E\u0431\u0449\u0438\u0442\u044C \u043E \u0446\u0435\u043D\u0437\u0443\u0440\u0435");
-      report.addEventListener("click", () => {
-        const key = parseTrackRef(keyInput.value);
-        if (!key) return say("\u0423\u043A\u0430\u0436\u0438\u0442\u0435 ID \u0442\u0440\u0435\u043A\u0430 (\u0432\u0438\u0434 -2001_456) \u0438\u043B\u0438 \u0441\u0441\u044B\u043B\u043A\u0443 \u043D\u0430 \u043D\u0435\u0433\u043E.", "err");
+      report.addEventListener("click", async () => {
+        let key = parseTrackRef(keyInput.value);
+        if (!key && typeof getCurrentTrack === "function") {
+          const cur = await getCurrentTrack();
+          if (cur?.key) {
+            playingTrack = cur;
+            key = cur.key;
+            keyInput.value = cur.key;
+            draftKey = cur.key;
+            lastKey = cur.key;
+            fill();
+          }
+        }
+        if (!key) return say("\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0442\u0440\u0435\u043A \u0432 \u0412\u041A \u0438\u043B\u0438 \u0443\u043A\u0430\u0436\u0438\u0442\u0435 \u0435\u0433\u043E ID / \u0441\u0441\u044B\u043B\u043A\u0443 (\u0432\u0438\u0434 -2001_456).", "err");
         const seen2 = getSeen().find((x) => x.key === key);
+        const meta = seen2 || (playingTrack && playingTrack.key === key ? playingTrack : null);
         const link = censorshipIssueUrl({
           key,
-          title: seen2 ? decodeEntities(seen2.title) : title.value,
-          artist: seen2 ? decodeEntities(seen2.artist) : artist.value,
+          title: meta ? decodeEntities(meta.title) : title.value,
+          artist: meta ? decodeEntities(meta.artist) : artist.value,
           inList: !!store2.getRemote(key),
           version: chrome.runtime.getManifest().version
         });
@@ -848,7 +875,7 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
       }, clear: async () => {
       } }, store, push: pushKeys });
     }
-    editor = createEditor({ local, store, getSeen: () => [...seen.values()].reverse() });
+    editor = createEditor({ local, store, getSeen: () => [...seen.values()].reverse(), getCurrentTrack: requestCurrentTrack });
     ready = true;
     pushFull();
   }
@@ -868,6 +895,21 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
       emit(document, EVT_TO_PAGE, { t: "report-request", id });
     });
   }
+  var currentTrackWaiters = /* @__PURE__ */ new Map();
+  function requestCurrentTrack() {
+    return new Promise((resolve) => {
+      const id = String(Math.random()).slice(2);
+      const timer = setTimeout(() => {
+        currentTrackWaiters.delete(id);
+        resolve(null);
+      }, 500);
+      currentTrackWaiters.set(id, (track) => {
+        clearTimeout(timer);
+        resolve(track);
+      });
+      emit(document, EVT_TO_PAGE, { t: "current-track-request", id });
+    });
+  }
   listen(document, EVT_TO_EXT, (message) => {
     if (message.t === "report") {
       const waiter = reportWaiters.get(message.id);
@@ -875,6 +917,23 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
         reportWaiters.delete(message.id);
         waiter(message.data);
       }
+    } else if (message.t === "current-track") {
+      const waiter = currentTrackWaiters.get(message.id);
+      if (!waiter) return;
+      currentTrackWaiters.delete(message.id);
+      const raw = message.track;
+      if (!raw || typeof raw !== "object" || !isTrackKey(raw.key)) return waiter(null);
+      const track = {
+        key: raw.key,
+        title: String(raw.title || "").slice(0, 200),
+        artist: String(raw.artist || "").slice(0, 200),
+        durationSec: Number(raw.durationSec) > 0 ? Math.round(Number(raw.durationSec)) : 0
+      };
+      if (track.title && track.artist && !seen.has(track.key)) {
+        seen.set(track.key, { key: track.key, title: track.title, artist: track.artist });
+        while (seen.size > SEEN_LIMIT) seen.delete(seen.keys().next().value);
+      }
+      waiter(track);
     } else if (message.t === "lyrics") {
       lyricUrls ??= new Set(nameEntries.filter((e) => e && typeof e.ly === "string").map((e) => e.ly));
       const reply = (res) => {

@@ -3,9 +3,8 @@
 // (structured values in `detail` are not reliably readable across worlds).
 //
 // Direction rules (security):
-//   ext -> page : init, delta, report-request, lyrics   (overrides, a request for diagnostics, the lines of a lyrics file)
-//   page -> ext : hello, seen, report, lyrics           (the page announces itself, reports which tracks it saw, answers a diagnostics request,
-//                                                        and asks for a lyrics file: only addresses the list itself names are served)
+//   ext -> page : init, delta, report-request, current-track-request, lyrics  (overrides, diagnostics, currently playing track, lyrics lines)
+//   page -> ext : hello, seen, report, current-track, lyrics                  (announce, seen tracks, diagnostics, currently playing track, lyrics request)
 // The extension never accepts write commands from the page.
 
 export const EVT_TO_PAGE = 'fckcensor-vk:to-page'

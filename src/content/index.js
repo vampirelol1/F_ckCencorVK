@@ -55,7 +55,7 @@ async function boot() {
         console.warn('[FckCensor VK] local storage unavailable:', error)
         local = createLocal({ db: { all: async () => [], put: async () => {}, remove: async () => {}, clear: async () => {} }, store, push: pushKeys })
     }
-    editor = createEditor({ local, store, getSeen: () => [...seen.values()].reverse() })
+    editor = createEditor({ local, store, getSeen: () => [...seen.values()].reverse(), getCurrentTrack: requestCurrentTrack })
     ready = true
     pushFull()
 }
@@ -80,6 +80,23 @@ function requestReport() {
     })
 }
 
+const currentTrackWaiters = new Map()
+
+function requestCurrentTrack() {
+    return new Promise(resolve => {
+        const id = String(Math.random()).slice(2)
+        const timer = setTimeout(() => {
+            currentTrackWaiters.delete(id)
+            resolve(null)
+        }, 500)
+        currentTrackWaiters.set(id, track => {
+            clearTimeout(timer)
+            resolve(track)
+        })
+        emit(document, EVT_TO_PAGE, { t: 'current-track-request', id })
+    })
+}
+
 listen(document, EVT_TO_EXT, message => {
     if (message.t === 'report') {
         const waiter = reportWaiters.get(message.id)
@@ -87,6 +104,23 @@ listen(document, EVT_TO_EXT, message => {
             reportWaiters.delete(message.id)
             waiter(message.data)
         }
+    } else if (message.t === 'current-track') {
+        const waiter = currentTrackWaiters.get(message.id)
+        if (!waiter) return
+        currentTrackWaiters.delete(message.id)
+        const raw = message.track
+        if (!raw || typeof raw !== 'object' || !isTrackKey(raw.key)) return waiter(null)
+        const track = {
+            key: raw.key,
+            title: String(raw.title || '').slice(0, 200),
+            artist: String(raw.artist || '').slice(0, 200),
+            durationSec: Number(raw.durationSec) > 0 ? Math.round(Number(raw.durationSec)) : 0,
+        }
+        if (track.title && track.artist && !seen.has(track.key)) {
+            seen.set(track.key, { key: track.key, title: track.title, artist: track.artist })
+            while (seen.size > SEEN_LIMIT) seen.delete(seen.keys().next().value)
+        }
+        waiter(track)
     } else if (message.t === 'lyrics') {
         // the page names an address (only one that the list itself contains is passed on) or track metadata for LRCLIB fallback
         lyricUrls ??= new Set(nameEntries.filter(e => e && typeof e.ly === 'string').map(e => e.ly))

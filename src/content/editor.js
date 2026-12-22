@@ -78,16 +78,19 @@ function audioDuration(url) {
 }
 
 /**
- * @param {{local:ReturnType<typeof import('./local.js').createLocal>, store:import('../core/store.js').SpoofStore, getSeen:()=>Array<{key:string,title:string,artist:string}>}} deps
+ * @param {{local:ReturnType<typeof import('./local.js').createLocal>, store:import('../core/store.js').SpoofStore, getSeen:()=>Array<{key:string,title:string,artist:string}>, getCurrentTrack?:()=>Promise<{key:string,title:string,artist:string,durationSec:number}|null>}} deps
  */
-export function createEditor({ local, store, getSeen }) {
+export function createEditor({ local, store, getSeen, getCurrentTrack }) {
     let host = null
     let root = null
     let tab = 'edit'
     let draftKey = ''
+    let playingTrack = null
+    let openSeq = 0
     let flash = null // { text, kind } shown once on the next render of the "mine" tab
 
     const close = () => {
+        openSeq++
         host?.remove()
         host = root = null
         document.removeEventListener('keydown', onKey, true)
@@ -97,6 +100,7 @@ export function createEditor({ local, store, getSeen }) {
     }
 
     function open(key) {
+        const seq = ++openSeq
         if (key) {
             draftKey = key
             tab = 'edit'
@@ -110,6 +114,15 @@ export function createEditor({ local, store, getSeen }) {
             document.addEventListener('keydown', onKey, true)
         }
         render()
+        if (!key && typeof getCurrentTrack === 'function') {
+            getCurrentTrack().then(cur => {
+                if (seq !== openSeq || !host || !cur?.key) return
+                playingTrack = cur
+                draftKey = cur.key
+                tab = 'edit'
+                render()
+            })
+        }
     }
 
     function render() {
@@ -173,6 +186,8 @@ export function createEditor({ local, store, getSeen }) {
             const mine = key ? local.get(key) : null
             const remote = key ? store.getRemote(key) : null
             const seen = key ? getSeen().find(s => s.key === key) : null
+            const isPlaying = !!(playingTrack && key && playingTrack.key === key)
+            const meta = seen || (isPlaying ? playingTrack : null)
             const base = mine?.patch ?? {}
             title.value = base.title ?? ''
             artist.value = base.artist ?? ''
@@ -186,11 +201,11 @@ export function createEditor({ local, store, getSeen }) {
             file.value = ''
             del.disabled = !mine
             const parts = []
-            if (seen) parts.push(`Оригинал: ${decodeEntities(seen.title)} — ${decodeEntities(seen.artist)}`)
+            if (meta) parts.push(`${isPlaying ? 'Сейчас играет' : 'Оригинал'}: ${decodeEntities(meta.title)} — ${decodeEntities(meta.artist)}`)
             if (remote) parts.push('Для этого трека есть подмена из общего списка')
             info.textContent = parts.join(' · ') || (key ? 'Трек пока не встречался на странице — это нормально.' : '')
-            if (seen && !title.value) title.placeholder = decodeEntities(seen.title)
-            if (seen && !artist.value) artist.placeholder = decodeEntities(seen.artist)
+            if (meta && !title.value) title.placeholder = decodeEntities(meta.title)
+            if (meta && !artist.value) artist.placeholder = decodeEntities(meta.artist)
         }
         let lastKey = parseTrackRef(draftKey)
         keyInput.addEventListener('change', () => {
@@ -245,14 +260,26 @@ export function createEditor({ local, store, getSeen }) {
         })
 
         const report = h('button', {}, 'Сообщить о цензуре')
-        report.addEventListener('click', () => {
-            const key = parseTrackRef(keyInput.value)
-            if (!key) return say('Укажите ID трека (вид -2001_456) или ссылку на него.', 'err')
+        report.addEventListener('click', async () => {
+            let key = parseTrackRef(keyInput.value)
+            if (!key && typeof getCurrentTrack === 'function') {
+                const cur = await getCurrentTrack()
+                if (cur?.key) {
+                    playingTrack = cur
+                    key = cur.key
+                    keyInput.value = cur.key
+                    draftKey = cur.key
+                    lastKey = cur.key
+                    fill()
+                }
+            }
+            if (!key) return say('Включите трек в ВК или укажите его ID / ссылку (вид -2001_456).', 'err')
             const seen = getSeen().find(x => x.key === key)
+            const meta = seen || (playingTrack && playingTrack.key === key ? playingTrack : null)
             const link = censorshipIssueUrl({
                 key,
-                title: seen ? decodeEntities(seen.title) : title.value,
-                artist: seen ? decodeEntities(seen.artist) : artist.value,
+                title: meta ? decodeEntities(meta.title) : title.value,
+                artist: meta ? decodeEntities(meta.artist) : artist.value,
                 inList: !!store.getRemote(key),
                 version: chrome.runtime.getManifest().version,
             })
