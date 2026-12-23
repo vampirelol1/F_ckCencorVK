@@ -76,6 +76,18 @@
       "year": 2017,
       "date": "2017-04-08",
       "cover": "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+    },
+    {
+      "title": "Ты любишь травку",
+      "artists": ["CUPSIZE"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_01/refs/heads/main/tracks/110945091",
+      "durationSec": 123,
+      "album": "Еби меня, малышка",
+      "albumArtists": ["CUPSIZE"],
+      "year": 2023,
+      "date": "2023-01-27",
+      "cover": "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/covers/2000000004.png",
+      "lyrics": "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/lyrics/110945091.lrc?v=1794435982"
     }
   ]
 }
