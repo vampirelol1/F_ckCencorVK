@@ -88,6 +88,18 @@
       "date": "2023-01-27",
       "cover": "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/covers/2000000004.png",
       "lyrics": "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/lyrics/110945091.lrc?v=1794435982"
+    },
+    {
+      "title": "Внутри",
+      "artists": ["семьсот семь", "Кишлак"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_04/refs/heads/main/tracks/108523845",
+      "durationSec": 146,
+      "album": "Пацанский эмо-рэп",
+      "albumArtists": ["Кишлак", "семьсот семь"],
+      "year": 2022,
+      "date": "2022-11-11",
+      "cover": "https://avatars.yandex.net/get-music-content/16508792/fa9ed667.a.23947369-2/400x400",
+      "albumType": "compilation"
     }
   ]
 }
