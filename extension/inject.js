@@ -317,7 +317,8 @@
             album: e.al || "",
             year: e.y || 0,
             date: e.rd || "",
-            single: e.at === "single",
+            trackCount: e.tc || 0,
+            single: e.at === "single" || e.tc > 0 && e.tc <= 4,
             lyrics: typeof e.ly === "string" ? e.ly : ""
           };
           allTracksUnique.push(track);
@@ -375,20 +376,20 @@
     function find(title, artist, duration) {
       const accepts = acceptor(artist, duration);
       const pattern = maskPattern(title);
+      let namesOnly = null;
       if (pattern) {
         all ??= [...byTitle.values()].flat();
-        let namesOnly = null;
         for (const e of all) {
           if (!pattern.test(e.t) || !accepts(e)) continue;
           if (e.u) return toPatch(e, true);
           namesOnly ??= e;
         }
-        return namesOnly ? toPatch(namesOnly, true) : null;
       }
       const list = byTitle.get(normTitle(title));
-      if (!list) return null;
-      for (const e of list) if (e.u && accepts(e)) return toPatch(e, false);
-      return null;
+      if (list) {
+        for (const e of list) if (e.u && accepts(e)) return toPatch(e, false);
+      }
+      return namesOnly ? toPatch(namesOnly, true) : null;
     }
     return {
       get size() {
@@ -466,10 +467,14 @@
         if (!byTitle.size || typeof title !== "string" || typeof artist !== "string") return null;
         const accepts = acceptor(artist, Number(duration) || 0);
         const pattern = maskPattern(title);
-        if (pattern) all ??= [...byTitle.values()].flat();
-        const pool = pattern ? all : byTitle.get(normTitle(title));
-        if (!pool) return null;
-        for (const e of pool) if (e.ly && (!pattern || pattern.test(e.t)) && accepts(e)) return e.ly;
+        if (pattern) {
+          all ??= [...byTitle.values()].flat();
+          for (const e of all) if (e.ly && pattern.test(e.t) && accepts(e)) return e.ly;
+        }
+        const list = byTitle.get(normTitle(title));
+        if (list) {
+          for (const e of list) if (e.ly && accepts(e)) return e.ly;
+        }
         return null;
       },
       /** The real title of an album VK shows masked («О***** Круг»), by the artist; null when unknown. */
@@ -761,13 +766,12 @@
   }
   function noteRelease(seen, title) {
     if (typeof title !== "string" || !title) return;
+    const norm = normTitle(title);
+    if (norm && seen.releases.size < MEMORY_LIMIT) seen.releases.add(norm);
     const pattern = maskPattern(title);
-    if (pattern) {
-      if (seen.masked.length < 500 && !seen.masked.some((p) => p.source === pattern.source)) seen.masked.push(pattern);
-    } else if (seen.releases.size < MEMORY_LIMIT) seen.releases.add(normTitle(title));
+    if (pattern && seen.masked.length < 500 && !seen.masked.some((p) => p.source === pattern.source)) seen.masked.push(pattern);
   }
   var hasRelease = (seen, norm) => seen.releases.has(norm) || seen.masked.some((p) => p.test(norm));
-  var hasTrack = (seen, norm, artist) => seen.tracks.some(([t, a]) => t === norm && a.includes(` ${artist} `));
   var idOf = (s) => {
     const [owner, id] = String(s).split("_");
     return `${owner}_${id}`;
@@ -831,13 +835,20 @@
       const key = normTitle(title);
       if (!key) continue;
       let group = groups.get(key);
-      if (!group) groups.set(key, group = { key, title, cover: entry.cover, year: 0, date: "", single: true, tracks: [] });
+      if (!group) groups.set(key, group = { key, title, cover: entry.cover, year: 0, date: "", trackCount: 0, markedSingle: false, single: true, tracks: [] });
       if (!group.cover && entry.cover) group.cover = entry.cover;
       if (group.tracks.some((t) => t.norm === entry.norm)) continue;
       group.tracks.push(entry);
       if (entry.year && (!group.year || entry.year < group.year)) group.year = entry.year;
       if (entry.date && (!group.date || entry.date < group.date)) group.date = entry.date;
-      if ((entry.year || entry.date) && !entry.single) group.single = false;
+      if (entry.trackCount > group.trackCount) group.trackCount = entry.trackCount;
+      if (entry.single) group.markedSingle = true;
+    }
+    for (const group of groups.values()) {
+      const isKnownAlbum = group.trackCount >= 5;
+      const isKnownEpOrSingle = group.markedSingle || group.trackCount > 0 && group.trackCount <= 4;
+      if (!isKnownEpOrSingle && (group.year || group.date) && (isKnownAlbum || group.tracks.length >= 2)) group.single = false;
+      delete group.markedSingle;
     }
     return groups;
   }
@@ -860,20 +871,22 @@
     });
     const byLength = (a, b) => b.block.playlists_ids.length - a.block.playlists_ids.length;
     const singles = own.find((r) => SINGLES.test(r.title)) ?? own.filter((r) => !NOT_SINGLES.test(r.title)).sort(byLength)[0];
-    if (!singles) return info.reason = "\u043D\u0435\u0442 \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0435\u0433\u043E \u0431\u043B\u043E\u043A\u0430 \u0440\u0435\u043B\u0438\u0437\u043E\u0432 \u044D\u0442\u043E\u0433\u043E \u0430\u0440\u0442\u0438\u0441\u0442\u0430", 0;
     const albums = own.find((r) => ALBUMS.test(r.title) && r !== singles);
+    if (!singles && !albums) return info.reason = "\u043D\u0435\u0442 \u043F\u043E\u0434\u0445\u043E\u0434\u044F\u0449\u0435\u0433\u043E \u0431\u043B\u043E\u043A\u0430 \u0440\u0435\u043B\u0438\u0437\u043E\u0432 \u044D\u0442\u043E\u0433\u043E \u0430\u0440\u0442\u0438\u0441\u0442\u0430", 0;
+    const dedicatedSingles = Boolean(singles && SINGLES.test(singles.title));
     const artistEntries = names.forArtist(artist.name);
     const ownEntries = artistEntries.filter((entry) => isOwnRelease(entry, artist.name));
     const realAudios = Array.isArray(response.audios) ? response.audios.filter((a) => a && a.owner_id !== SYNTH_OWNER) : [];
     const vkTitles = [...playlists.filter((p) => p.owner_id !== SYNTH_OWNER), ...realAudios].map((x) => x.title);
     if (looksLikeWrongArtist(vkTitles, ownEntries)) return info.reason = `\u0447\u0443\u0436\u043E\u0439 \u0442\u0451\u0437\u043A\u0430 \xAB${artist.name}\xBB`, 0;
     const groups = groupArtistReleases(artistEntries, artist.name);
-    const missing = [...groups.values()].filter((g) => !hasRelease(seen, g.key) && !g.tracks.every((t) => hasTrack(seen, t.norm, artist.name)));
+    const missing = [...groups.values()].filter((g) => !hasRelease(seen, g.key));
     if (!missing.length) return info.reason = `\u0430\u043B\u044C\u0431\u043E\u043C\u044B \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430: ${groups.size}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
     missing.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || "").localeCompare(a.date || ""));
     let count = 0;
     for (const group of missing.slice(0, MAX_RELEASES)) {
-      const row = !group.single && albums || singles;
+      const row = group.single ? singles : albums || (!dedicatedSingles ? singles : null);
+      if (!row) continue;
       const template = cardsOf(row).find(byArtist);
       const sample = row.block.playlists_ids.find((s) => idOf(s) === `${template.owner_id}_${template.id}`) || "";
       const format = sample.split("_").length >= 3 ? 3 : 2;
@@ -1949,65 +1962,67 @@
       ix: state2.ix || void 0,
       onAnswer
     }) : null;
-    const rootHook = (value, url, request) => {
-      if (!state2.enabled || !state2.insert || !state2.names) return false;
-      const params = request?.params || {};
-      const info = { mark: state2.mark === true };
-      if (/catalog\.getAudioSearch/.test(url)) {
-        const added = injectSearchResults(value, state2.names, state2.synth, state2.synthLists, params, info);
+    const applyRoot = (target, targetUrl, params, info) => {
+      if (/catalog\.getAudioSearch/.test(targetUrl)) {
+        const added = injectSearchResults(target, state2.names, state2.synth, state2.synthLists, params, info);
         if (added) {
           inserted += added;
-          onInserted?.(added, url);
-          onInsertNote?.(url, `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u043F\u043E\u0438\u0441\u043A: ${added}`, "\u043F\u043E\u0438\u0441\u043A");
+          onInserted?.(added, targetUrl);
+          onInsertNote?.(targetUrl, `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u043F\u043E\u0438\u0441\u043A: ${added}`, "\u043F\u043E\u0438\u0441\u043A");
         }
         return added > 0;
       }
-      if (/batch\.call/.test(url) && value && Array.isArray(value.responses) && request?.body) {
-        const reqs = batchRequests(request.body);
-        if (reqs && reqs.some((r) => r.method === "catalog.getAudioSearch")) {
-          let added = 0;
-          reqs.forEach((one, i) => {
-            if (one.method !== "catalog.getAudioSearch") return;
-            const at = value.responses.findIndex((r) => r && one.id !== void 0 && r.id === one.id);
-            const slot = value.responses[at === -1 ? i : at];
-            if (!slot || typeof slot !== "object" || !slot.body) return;
-            added += injectSearchResults(slot.body, state2.names, state2.synth, state2.synthLists, flatParams(one), info);
-          });
-          if (added) {
-            inserted += added;
-            onInserted?.(added, url);
-            onInsertNote?.(url, `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u043F\u043E\u0438\u0441\u043A: ${added}`, "\u043F\u043E\u0438\u0441\u043A");
-          }
-          return added > 0;
-        }
-      }
-      if (value?.response?.artists?.some((a) => typeof a?.id === "string" && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return false;
-      const byList = /audio\.getAudiosByArtist/.test(url);
-      const byCatalog = !byList && /catalog\.getAudioArtist/.test(url);
-      const bySection = !byList && !byCatalog && /catalog\.getSection/.test(url);
+      if (target?.response?.artists?.some((a) => typeof a?.id === "string" && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return false;
+      const byList = /audio\.getAudiosByArtist/.test(targetUrl);
+      const byCatalog = !byList && /catalog\.getAudioArtist/.test(targetUrl);
+      const bySection = !byList && !byCatalog && /catalog\.getSection/.test(targetUrl);
       if (!byList && !byCatalog && !bySection) return false;
       let n = 0;
       if (byList || byCatalog) {
-        n = (byList ? insertIntoArtistList : insertIntoCatalog)(value, state2.names, state2.synth, params, info);
+        n = (byList ? insertIntoArtistList : insertIntoCatalog)(target, state2.names, state2.synth, params, info);
         if (n) {
           inserted += n;
-          onInserted?.(n, url);
+          onInserted?.(n, targetUrl);
         }
-        onInsertNote?.(url, n ? `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E ${n}` : info.reason || "?");
+        onInsertNote?.(targetUrl, n ? `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E ${n}` : info.reason || "?");
       }
       let cards = 0;
       if (byCatalog || bySection) {
         const beforeLists = state2.synthLists.size;
         const about = { params, mark: info.mark, minOwn: bySection ? 3 : 1 };
-        cards = insertReleases(value, state2.names, vkSeen, state2.synth, state2.synthLists, about);
+        cards = insertReleases(target, state2.names, vkSeen, state2.synth, state2.synthLists, about);
         if (cards && onCover && state2.synthLists.size > beforeLists) {
           for (const { playlist } of state2.synthLists.values()) {
             if (playlist?.photo?.photo_600) onCover(playlist.photo.photo_600);
           }
         }
-        if (cards || !/^(нет response|нет блоков с релизами)$/.test(about.reason)) onInsertNote?.(url, cards ? `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u043A\u0430\u0440\u0442\u043E\u0447\u0435\u043A: ${cards}` : about.reason || "?", "\u0440\u0435\u043B\u0438\u0437\u044B");
+        if (cards || !/^(нет response|нет блоков с релизами)$/.test(about.reason)) onInsertNote?.(targetUrl, cards ? `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u043A\u0430\u0440\u0442\u043E\u0447\u0435\u043A: ${cards}` : about.reason || "?", "\u0440\u0435\u043B\u0438\u0437\u044B");
       }
       return n + cards > 0;
+    };
+    const rootHook = (value, url, request) => {
+      if (!state2.enabled || !state2.insert || !state2.names) return false;
+      const info = { mark: state2.mark === true };
+      if (/batch\.call/.test(url) && value && Array.isArray(value.responses) && request?.body) {
+        const reqs = batchRequests(request.body);
+        if (reqs) {
+          let changed = false;
+          reqs.forEach((one, i) => {
+            if (!/^(?:catalog\.getAudioSearch|audio\.getAudiosByArtist|catalog\.getAudioArtist|catalog\.getSection)$/.test(one.method)) return;
+            const at = value.responses.findIndex((r) => r && one.id !== void 0 && r.id === one.id);
+            const slot = value.responses[at === -1 ? i : at];
+            if (!slot || typeof slot !== "object" || !slot.body) return;
+            let methodUrl = one.method;
+            try {
+              methodUrl = new URL(one.method, url).href;
+            } catch {
+            }
+            if (applyRoot(slot.body, methodUrl, flatParams(one), info)) changed = true;
+          });
+          return changed;
+        }
+      }
+      return applyRoot(value, url, request?.params || {}, info);
     };
     const lookup = (key, title, artist, duration) => {
       const byKey = state2.patches.get(key);

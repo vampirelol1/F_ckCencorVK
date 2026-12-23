@@ -108,7 +108,7 @@ export async function resolveNames() {
         const { yandex_candidates, yandex_names, settings } = await chrome.storage.local.get(['yandex_candidates', 'yandex_names', 'settings'])
         const candidates = Array.isArray(yandex_candidates) ? yandex_candidates : []
         const names = yandex_names && typeof yandex_names === 'object' ? { ...yandex_names } : {}
-        const todo = candidates.map(c => c.id).filter(id => id.length <= 12 && (!names[id] || (names[id].m ? Date.now() - names[id].m > RETRY_MISSING_MS : names[id].c === undefined || names[id].al === undefined || names[id].y === undefined || names[id].aa === undefined)))
+        const todo = candidates.map(c => c.id).filter(id => id.length <= 12 && (!names[id] || (names[id].m ? Date.now() - names[id].m > RETRY_MISSING_MS : names[id].c === undefined || names[id].al === undefined || names[id].y === undefined || names[id].aa === undefined || names[id].tc === undefined)))
         const { yandexToken } = normalizeSettings(settings)
         const base = await apiBase()
         const { yandex_profile } = await chrome.storage.local.get('yandex_profile')
@@ -165,6 +165,7 @@ export async function resolveNames() {
                 const albumArtists = Array.isArray(album.artists) ? album.artists.map(a => (a && typeof a.name === 'string' ? a.name.slice(0, 200) : '')).filter(Boolean).slice(0, 16) : []
                 names[id].aa = albumArtists
                 names[id].y = Number.isInteger(album.year) && album.year > 1900 && album.year < 2200 ? album.year : 0
+                names[id].tc = Number.isInteger(album.trackCount) && album.trackCount > 0 ? album.trackCount : 0
                 if (typeof album.releaseDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(album.releaseDate)) names[id].rd = album.releaseDate.slice(0, 10)
                 if (album.type === 'single' || album.type === 'compilation') names[id].at = album.type
                 names[id].c = cover.slice(0, 400) // '' = Yandex has no cover; the field also tells that this id was already asked for it

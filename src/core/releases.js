@@ -39,10 +39,10 @@ export function noteTrack(seen, title, artist) {
 
 function noteRelease(seen, title) {
     if (typeof title !== 'string' || !title) return
+    const norm = normTitle(title)
+    if (norm && seen.releases.size < MEMORY_LIMIT) seen.releases.add(norm)
     const pattern = maskPattern(title)
-    if (pattern) {
-        if (seen.masked.length < 500 && !seen.masked.some(p => p.source === pattern.source)) seen.masked.push(pattern)
-    } else if (seen.releases.size < MEMORY_LIMIT) seen.releases.add(normTitle(title))
+    if (pattern && seen.masked.length < 500 && !seen.masked.some(p => p.source === pattern.source)) seen.masked.push(pattern)
 }
 
 const hasRelease = (seen, norm) => seen.releases.has(norm) || seen.masked.some(p => p.test(norm))
@@ -117,14 +117,20 @@ export function groupArtistReleases(entries, artistName) {
         const key = normTitle(title)
         if (!key) continue
         let group = groups.get(key)
-        if (!group) groups.set(key, (group = { key, title, cover: entry.cover, year: 0, date: '', single: true, tracks: [] }))
+        if (!group) groups.set(key, (group = { key, title, cover: entry.cover, year: 0, date: '', trackCount: 0, markedSingle: false, single: true, tracks: [] }))
         if (!group.cover && entry.cover) group.cover = entry.cover
         if (group.tracks.some(t => t.norm === entry.norm)) continue
         group.tracks.push(entry)
         if (entry.year && (!group.year || entry.year < group.year)) group.year = entry.year
         if (entry.date && (!group.date || entry.date < group.date)) group.date = entry.date
-        // an album as far as Yandex says so: a known release date / year but not marked as a single
-        if ((entry.year || entry.date) && !entry.single) group.single = false
+        if (entry.trackCount > group.trackCount) group.trackCount = entry.trackCount
+        if (entry.single) group.markedSingle = true
+    }
+    for (const group of groups.values()) {
+        const isKnownAlbum = group.trackCount >= 5
+        const isKnownEpOrSingle = group.markedSingle || (group.trackCount > 0 && group.trackCount <= 4)
+        if (!isKnownEpOrSingle && (group.year || group.date) && (isKnownAlbum || group.tracks.length >= 2)) group.single = false
+        delete group.markedSingle
     }
     return groups
 }
@@ -156,8 +162,9 @@ export function insertReleases(root, names, seen, tracks, lists, info = {}) {
     })
     const byLength = (a, b) => b.block.playlists_ids.length - a.block.playlists_ids.length
     const singles = own.find(r => SINGLES.test(r.title)) ?? own.filter(r => !NOT_SINGLES.test(r.title)).sort(byLength)[0]
-    if (!singles) return (info.reason = 'нет подходящего блока релизов этого артиста'), 0
     const albums = own.find(r => ALBUMS.test(r.title) && r !== singles)
+    if (!singles && !albums) return (info.reason = 'нет подходящего блока релизов этого артиста'), 0
+    const dedicatedSingles = Boolean(singles && SINGLES.test(singles.title))
     const artistEntries = names.forArtist(artist.name)
     const ownEntries = artistEntries.filter(entry => isOwnRelease(entry, artist.name))
     const realAudios = Array.isArray(response.audios) ? response.audios.filter(a => a && a.owner_id !== SYNTH_OWNER) : []
@@ -166,13 +173,14 @@ export function insertReleases(root, names, seen, tracks, lists, info = {}) {
 
     // the list's tracks of the artist, one group per album (a track without a known album is its own single)
     const groups = groupArtistReleases(artistEntries, artist.name)
-    const missing = [...groups.values()].filter(g => !hasRelease(seen, g.key) && !g.tracks.every(t => hasTrack(seen, t.norm, artist.name)))
+    const missing = [...groups.values()].filter(g => !hasRelease(seen, g.key))
     if (!missing.length) return (info.reason = `альбомы артиста «${artist.name}» из списка: ${groups.size}, все уже есть в ВК`), 0
     missing.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || '').localeCompare(a.date || ''))
 
     let count = 0
     for (const group of missing.slice(0, MAX_RELEASES)) {
-        const row = (!group.single && albums) || singles
+        const row = group.single ? singles : albums || (!dedicatedSingles ? singles : null)
+        if (!row) continue
         const template = cardsOf(row).find(byArtist)
         const sample = row.block.playlists_ids.find(s => idOf(s) === `${template.owner_id}_${template.id}`) || ''
         const format = sample.split('_').length >= 3 ? 3 : 2

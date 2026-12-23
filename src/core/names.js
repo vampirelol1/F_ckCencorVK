@@ -144,7 +144,8 @@ export function buildNameEntries(candidates, names) {
         const y = c.year > 0 ? c.year : !yandexMismatch && n?.y > 0 ? n.y : 0
         const rd = typeof c.date === 'string' && c.date ? c.date : !yandexMismatch && typeof n?.rd === 'string' ? n.rd : ''
         const at = c.albumType || (!yandexMismatch && (n?.at === 'single' || n?.at === 'compilation') ? n.at : '')
-        const came = { ...(y > 0 ? { y } : {}), ...(rd ? { rd } : {}), ...(at ? { at } : {}) }
+        const tc = c.trackCount > 0 ? c.trackCount : !yandexMismatch && n?.tc > 0 ? n.tc : 0
+        const came = { ...(y > 0 ? { y } : {}), ...(rd ? { rd } : {}), ...(at ? { at } : {}), ...(tc > 0 ? { tc } : {}) }
         for (const t of titles) entries.push({ t, a: artists, d, u: c.titleOnly ? '' : c.url, T, A, ...(aa.length ? { aa } : {}), ...(cv ? { cv } : {}), ...(al ? { al } : {}), ...(c.ly ? { ly: c.ly } : {}), ...came })
     }
     return { entries, unresolved }
@@ -191,7 +192,8 @@ export function createNameIndex(entries = []) {
                     album: e.al || '',
                     year: e.y || 0,
                     date: e.rd || '',
-                    single: e.at === 'single',
+                    trackCount: e.tc || 0,
+                    single: e.at === 'single' || (e.tc > 0 && e.tc <= 4),
                     lyrics: typeof e.ly === 'string' ? e.ly : '',
                 }
                 allTracksUnique.push(track)
@@ -253,21 +255,19 @@ export function createNameIndex(entries = []) {
     function find(title, artist, duration) {
         const accepts = acceptor(artist, duration)
         const pattern = maskPattern(title)
+        let namesOnly = null
         if (pattern) {
             all ??= [...byTitle.values()].flat()
             // the artist and the length must fit as well: a pattern alone would match too many songs
-            let namesOnly = null
             for (const e of all) {
                 if (!pattern.test(e.t) || !accepts(e)) continue
                 if (e.u) return toPatch(e, true)
                 namesOnly ??= e // a track with audio wins; one that is only renamed still gives the title
             }
-            return namesOnly ? toPatch(namesOnly, true) : null
         }
         const list = byTitle.get(normTitle(title))
-        if (!list) return null
-        for (const e of list) if (e.u && accepts(e)) return toPatch(e, false)
-        return null
+        if (list) for (const e of list) if (e.u && accepts(e)) return toPatch(e, false)
+        return namesOnly ? toPatch(namesOnly, true) : null
     }
 
     return {
@@ -346,10 +346,12 @@ export function createNameIndex(entries = []) {
             if (!byTitle.size || typeof title !== 'string' || typeof artist !== 'string') return null
             const accepts = acceptor(artist, Number(duration) || 0)
             const pattern = maskPattern(title)
-            if (pattern) all ??= [...byTitle.values()].flat()
-            const pool = pattern ? all : byTitle.get(normTitle(title))
-            if (!pool) return null
-            for (const e of pool) if (e.ly && (!pattern || pattern.test(e.t)) && accepts(e)) return e.ly
+            if (pattern) {
+                all ??= [...byTitle.values()].flat()
+                for (const e of all) if (e.ly && pattern.test(e.t) && accepts(e)) return e.ly
+            }
+            const list = byTitle.get(normTitle(title))
+            if (list) for (const e of list) if (e.ly && accepts(e)) return e.ly
             return null
         },
         /** The real title of an album VK shows masked («О***** Круг»), by the artist; null when unknown. */

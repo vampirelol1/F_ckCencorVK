@@ -148,21 +148,21 @@
         const date = typeof album.releaseDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(album.releaseDate) ? album.releaseDate.slice(0, 10) : "";
         const year = date ? Number(date.slice(0, 4)) : Number.isInteger(album.year) && album.year > 1900 && album.year < 2200 ? album.year : 0;
         const type = album.type === "single" || album.type === "compilation" ? album.type : "";
+        const volumeTracks = album.volumes.flatMap((v) => Array.isArray(v) ? v : []).filter((t) => t && t.id !== void 0);
+        const trackCount = volumeTracks.length;
         if (!title && !artists.length && !cover && !year && !date && !type) continue;
-        for (const volume of album.volumes) {
-          for (const t of Array.isArray(volume) ? volume : []) {
-            if (!t || t.id === void 0) continue;
-            const tid = String(t.id);
-            const prev = albumOf.get(tid) || {};
-            albumOf.set(tid, {
-              title: prev.title || title,
-              artists: prev.artists?.length ? prev.artists : artists,
-              cover: prev.cover || cover,
-              year: prev.year || year,
-              date: prev.date || date,
-              type: prev.type || type
-            });
-          }
+        for (const t of volumeTracks) {
+          const tid = String(t.id);
+          const prev = albumOf.get(tid) || {};
+          albumOf.set(tid, {
+            title: prev.title || title,
+            artists: prev.artists?.length ? prev.artists : artists,
+            cover: prev.cover || cover,
+            year: prev.year || year,
+            date: prev.date || date,
+            type: prev.type || type,
+            trackCount: prev.trackCount || trackCount
+          });
         }
       }
     }
@@ -209,6 +209,7 @@
             if (alInfo.year) candidate.year = alInfo.year;
             if (alInfo.date) candidate.date = alInfo.date;
             if (alInfo.type) candidate.albumType = alInfo.type;
+            if (alInfo.trackCount > 0) candidate.trackCount = alInfo.trackCount;
           }
           const ly = lyricsAddress(m);
           if (ly) candidate.ly = ly;
@@ -363,7 +364,8 @@
       const y = c.year > 0 ? c.year : !yandexMismatch && n?.y > 0 ? n.y : 0;
       const rd = typeof c.date === "string" && c.date ? c.date : !yandexMismatch && typeof n?.rd === "string" ? n.rd : "";
       const at = c.albumType || (!yandexMismatch && (n?.at === "single" || n?.at === "compilation") ? n.at : "");
-      const came = { ...y > 0 ? { y } : {}, ...rd ? { rd } : {}, ...at ? { at } : {} };
+      const tc = c.trackCount > 0 ? c.trackCount : !yandexMismatch && n?.tc > 0 ? n.tc : 0;
+      const came = { ...y > 0 ? { y } : {}, ...rd ? { rd } : {}, ...at ? { at } : {}, ...tc > 0 ? { tc } : {} };
       for (const t of titles) entries.push({ t, a: artists, d, u: c.titleOnly ? "" : c.url, T, A, ...aa.length ? { aa } : {}, ...cv ? { cv } : {}, ...al ? { al } : {}, ...c.ly ? { ly: c.ly } : {}, ...came });
     }
     return { entries, unresolved };
@@ -535,7 +537,7 @@
       const { yandex_candidates, yandex_names, settings } = await chrome.storage.local.get(["yandex_candidates", "yandex_names", "settings"]);
       const candidates = Array.isArray(yandex_candidates) ? yandex_candidates : [];
       const names = yandex_names && typeof yandex_names === "object" ? { ...yandex_names } : {};
-      const todo = candidates.map((c) => c.id).filter((id) => id.length <= 12 && (!names[id] || (names[id].m ? Date.now() - names[id].m > RETRY_MISSING_MS : names[id].c === void 0 || names[id].al === void 0 || names[id].y === void 0 || names[id].aa === void 0)));
+      const todo = candidates.map((c) => c.id).filter((id) => id.length <= 12 && (!names[id] || (names[id].m ? Date.now() - names[id].m > RETRY_MISSING_MS : names[id].c === void 0 || names[id].al === void 0 || names[id].y === void 0 || names[id].aa === void 0 || names[id].tc === void 0)));
       const { yandexToken } = normalizeSettings(settings);
       const base = await apiBase();
       const { yandex_profile } = await chrome.storage.local.get("yandex_profile");
@@ -589,6 +591,7 @@
           const albumArtists = Array.isArray(album.artists) ? album.artists.map((a) => a && typeof a.name === "string" ? a.name.slice(0, 200) : "").filter(Boolean).slice(0, 16) : [];
           names[id].aa = albumArtists;
           names[id].y = Number.isInteger(album.year) && album.year > 1900 && album.year < 2200 ? album.year : 0;
+          names[id].tc = Number.isInteger(album.trackCount) && album.trackCount > 0 ? album.trackCount : 0;
           if (typeof album.releaseDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(album.releaseDate)) names[id].rd = album.releaseDate.slice(0, 10);
           if (album.type === "single" || album.type === "compilation") names[id].at = album.type;
           names[id].c = cover.slice(0, 400);
@@ -842,7 +845,7 @@
   var MAX_CACHED = 2500;
   var MISS_TTL_MS = 10 * 60 * 1e3;
   var PROVIDER_TIMEOUT_MS = 4e3;
-  var LRC_RED_CLIENT = "FckCensorVK/0.5.2 (https://github.com/fcensor-data/FkCensorData)";
+  var LRC_RED_CLIENT = "FckCensorVK/0.5.3 (https://github.com/fcensor-data/FkCensorData)";
   var lyricsMisses = /* @__PURE__ */ new Map();
   var isLyricsAddress = (url) => {
     try {

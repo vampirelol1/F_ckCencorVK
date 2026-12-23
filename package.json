@@ -1,6 +1,6 @@
 {
   "name": "fckcensor-vk",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "type": "module",
   "description": "Chromium MV3 extension: local and list-based overrides of track metadata and audio for VK Music (idea based on FckCensor for Yandex Music)",

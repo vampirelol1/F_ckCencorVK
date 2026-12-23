@@ -205,21 +205,21 @@ export function compileYandexList(json) {
             const date = typeof album.releaseDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(album.releaseDate) ? album.releaseDate.slice(0, 10) : ''
             const year = date ? Number(date.slice(0, 4)) : Number.isInteger(album.year) && album.year > 1900 && album.year < 2200 ? album.year : 0
             const type = album.type === 'single' || album.type === 'compilation' ? album.type : ''
+            const volumeTracks = album.volumes.flatMap(v => (Array.isArray(v) ? v : [])).filter(t => t && t.id !== undefined)
+            const trackCount = volumeTracks.length
             if (!title && !artists.length && !cover && !year && !date && !type) continue
-            for (const volume of album.volumes) {
-                for (const t of Array.isArray(volume) ? volume : []) {
-                    if (!t || t.id === undefined) continue
-                    const tid = String(t.id)
-                    const prev = albumOf.get(tid) || {}
-                    albumOf.set(tid, {
-                        title: prev.title || title,
-                        artists: prev.artists?.length ? prev.artists : artists,
-                        cover: prev.cover || cover,
-                        year: prev.year || year,
-                        date: prev.date || date,
-                        type: prev.type || type,
-                    })
-                }
+            for (const t of volumeTracks) {
+                const tid = String(t.id)
+                const prev = albumOf.get(tid) || {}
+                albumOf.set(tid, {
+                    title: prev.title || title,
+                    artists: prev.artists?.length ? prev.artists : artists,
+                    cover: prev.cover || cover,
+                    year: prev.year || year,
+                    date: prev.date || date,
+                    type: prev.type || type,
+                    trackCount: prev.trackCount || trackCount,
+                })
             }
         }
     }
@@ -270,6 +270,7 @@ export function compileYandexList(json) {
                     if (alInfo.year) candidate.year = alInfo.year
                     if (alInfo.date) candidate.date = alInfo.date
                     if (alInfo.type) candidate.albumType = alInfo.type
+                    if (alInfo.trackCount > 0) candidate.trackCount = alInfo.trackCount
                 }
                 const ly = lyricsAddress(m)
                 if (ly) candidate.ly = ly

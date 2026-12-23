@@ -47,65 +47,69 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
             : null
 
     // Whole-answer changes: virtual FACE search results + missing tracks/releases on real artist pages.
-    const rootHook = (value, url, request) => {
-        if (!state.enabled || !state.insert || !state.names) return false
-        const params = request?.params || {}
-        const info = { mark: state.mark === true }
-        if (/catalog\.getAudioSearch/.test(url)) {
-            const added = injectSearchResults(value, state.names, state.synth, state.synthLists, params, info)
+    const applyRoot = (target, targetUrl, params, info) => {
+        if (/catalog\.getAudioSearch/.test(targetUrl)) {
+            const added = injectSearchResults(target, state.names, state.synth, state.synthLists, params, info)
             if (added) {
                 inserted += added
-                onInserted?.(added, url)
-                onInsertNote?.(url, `добавлено в поиск: ${added}`, 'поиск')
+                onInserted?.(added, targetUrl)
+                onInsertNote?.(targetUrl, `добавлено в поиск: ${added}`, 'поиск')
             }
             return added > 0
         }
-        if (/batch\.call/.test(url) && value && Array.isArray(value.responses) && request?.body) {
-            const reqs = batchRequests(request.body)
-            if (reqs && reqs.some(r => r.method === 'catalog.getAudioSearch')) {
-                let added = 0
-                reqs.forEach((one, i) => {
-                    if (one.method !== 'catalog.getAudioSearch') return
-                    const at = value.responses.findIndex(r => r && one.id !== undefined && r.id === one.id)
-                    const slot = value.responses[at === -1 ? i : at]
-                    if (!slot || typeof slot !== 'object' || !slot.body) return
-                    added += injectSearchResults(slot.body, state.names, state.synth, state.synthLists, flatParams(one), info)
-                })
-                if (added) {
-                    inserted += added
-                    onInserted?.(added, url)
-                    onInsertNote?.(url, `добавлено в поиск: ${added}`, 'поиск')
-                }
-                return added > 0
-            }
-        }
-        if (value?.response?.artists?.some(a => typeof a?.id === 'string' && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return false
-        const byList = /audio\.getAudiosByArtist/.test(url)
-        const byCatalog = !byList && /catalog\.getAudioArtist/.test(url)
-        const bySection = !byList && !byCatalog && /catalog\.getSection/.test(url)
+        if (target?.response?.artists?.some(a => typeof a?.id === 'string' && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return false
+        const byList = /audio\.getAudiosByArtist/.test(targetUrl)
+        const byCatalog = !byList && /catalog\.getAudioArtist/.test(targetUrl)
+        const bySection = !byList && !byCatalog && /catalog\.getSection/.test(targetUrl)
         if (!byList && !byCatalog && !bySection) return false
         let n = 0
         if (byList || byCatalog) {
-            n = (byList ? insertIntoArtistList : insertIntoCatalog)(value, state.names, state.synth, params, info)
+            n = (byList ? insertIntoArtistList : insertIntoCatalog)(target, state.names, state.synth, params, info)
             if (n) {
                 inserted += n
-                onInserted?.(n, url)
+                onInserted?.(n, targetUrl)
             }
-            onInsertNote?.(url, n ? `добавлено ${n}` : info.reason || '?')
+            onInsertNote?.(targetUrl, n ? `добавлено ${n}` : info.reason || '?')
         }
         let cards = 0
         if (byCatalog || bySection) {
             const beforeLists = state.synthLists.size
             const about = { params, mark: info.mark, minOwn: bySection ? 3 : 1 }
-            cards = insertReleases(value, state.names, vkSeen, state.synth, state.synthLists, about)
+            cards = insertReleases(target, state.names, vkSeen, state.synth, state.synthLists, about)
             if (cards && onCover && state.synthLists.size > beforeLists) {
                 for (const { playlist } of state.synthLists.values()) {
                     if (playlist?.photo?.photo_600) onCover(playlist.photo.photo_600)
                 }
             }
-            if (cards || !/^(нет response|нет блоков с релизами)$/.test(about.reason)) onInsertNote?.(url, cards ? `добавлено карточек: ${cards}` : about.reason || '?', 'релизы')
+            if (cards || !/^(нет response|нет блоков с релизами)$/.test(about.reason)) onInsertNote?.(targetUrl, cards ? `добавлено карточек: ${cards}` : about.reason || '?', 'релизы')
         }
         return n + cards > 0
+    }
+
+    const rootHook = (value, url, request) => {
+        if (!state.enabled || !state.insert || !state.names) return false
+        const info = { mark: state.mark === true }
+        if (/batch\.call/.test(url) && value && Array.isArray(value.responses) && request?.body) {
+            const reqs = batchRequests(request.body)
+            if (reqs) {
+                let changed = false
+                reqs.forEach((one, i) => {
+                    if (!/^(?:catalog\.getAudioSearch|audio\.getAudiosByArtist|catalog\.getAudioArtist|catalog\.getSection)$/.test(one.method)) return
+                    const at = value.responses.findIndex(r => r && one.id !== undefined && r.id === one.id)
+                    const slot = value.responses[at === -1 ? i : at]
+                    if (!slot || typeof slot !== 'object' || !slot.body) return
+                    let methodUrl = one.method
+                    try {
+                        methodUrl = new URL(one.method, url).href
+                    } catch {
+                        /* keep bare method name */
+                    }
+                    if (applyRoot(slot.body, methodUrl, flatParams(one), info)) changed = true
+                })
+                return changed
+            }
+        }
+        return applyRoot(value, url, request?.params || {}, info)
     }
 
     // A patch by id wins; a patch by name (lists of the original addon) only fills what the id patch does not define.
