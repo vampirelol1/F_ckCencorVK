@@ -1,6 +1,7 @@
 // Content script (isolated world). Owns the data: settings, remote list cache, local overrides.
 // Pushes the merged table into the page-side script and keeps it up to date incrementally.
 
+import { isProxyCoverUrl } from '../core/covers.js'
 import { SpoofStore } from '../core/store.js'
 import { EVT_TO_EXT, EVT_TO_PAGE, emit, listen } from '../core/protocol.js'
 import { normalizeSettings, pageConfig } from '../core/settings.js'
@@ -139,6 +140,17 @@ listen(document, EVT_TO_EXT, message => {
         chrome.runtime.sendMessage({ type: 'fck:lyrics', url, title, artist, duration }).then(
             answer => reply(answer),
             () => reply({ lines: null, source: '', trace: 'worker-err' }),
+        )
+    } else if (message.t === 'cover') {
+        const id = message.id
+        const url = typeof message.url === 'string' ? message.url : ''
+        if (!isProxyCoverUrl(url)) {
+            emit(document, EVT_TO_PAGE, { t: 'cover', id, url: '', dataUrl: '' })
+            return
+        }
+        chrome.runtime.sendMessage({ type: 'fck:cover', url }).then(
+            answer => emit(document, EVT_TO_PAGE, { t: 'cover', id, url, dataUrl: typeof answer?.dataUrl === 'string' ? answer.dataUrl : '' }),
+            () => emit(document, EVT_TO_PAGE, { t: 'cover', id, url, dataUrl: '' }),
         )
     } else if (message.t === 'hello') {
         if (ready) pushFull() // otherwise boot() pushes as soon as it is ready

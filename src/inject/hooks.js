@@ -26,7 +26,7 @@ function absolute(url, win, onForeign) {
  * @param {{win?:Window, state:{enabled:boolean, jsonRe:RegExp}, engine:{text:Function, json:Function}}} deps
  * @returns {() => void} uninstall function (used by tests)
  */
-export function installHooks({ win = window, state, engine, probe = null }) {
+export function installHooks({ win = window, state, engine, probe = null, covers = null }) {
     const XHR = win.XMLHttpRequest.prototype
     const originalOpen = XHR.open
     const originalFetch = win.fetch
@@ -160,8 +160,9 @@ export function installHooks({ win = window, state, engine, probe = null }) {
                         const hit = cache.get(this)
                         if (hit && hit.raw === value) return hit.out
                         const out = run(href, value, requestOf(href, bodies.get(this)))
-                        cache.set(this, { raw: value, out })
-                        return out
+                        const withCovers = out !== value && covers ? covers.rewriteTextSync(out) : out
+                        cache.set(this, { raw: value, out: withCovers })
+                        return withCovers
                     }
                     if (prop === 'response' && this.responseType === 'json' && typeof value === 'object' && !jsonDone.has(value)) {
                         jsonDone.add(value)
@@ -216,10 +217,11 @@ export function installHooks({ win = window, state, engine, probe = null }) {
                     const text = await response.clone().text()
                     const out = run(href, text, requestOf(href, bodyStr))
                     if (out === text) return response
+                    const withCovers = covers ? await covers.rewriteTextAsync(out) : out
                     const headers = new Headers(response.headers)
                     headers.delete('content-length')
                     headers.delete('content-encoding')
-                    const copy = new Response(out, { status: response.status, statusText: response.statusText, headers })
+                    const copy = new Response(withCovers, { status: response.status, statusText: response.statusText, headers })
                     try {
                         Object.defineProperty(copy, 'url', { value: response.url })
                     } catch {

@@ -292,6 +292,7 @@
     let allTracksUnique = null;
     let all = null;
     let albums = null;
+    let renamedAlbums = null;
     function ensureArtists() {
       if (byArtist && artistCatalog && allTracksUnique) return;
       byArtist = /* @__PURE__ */ new Map();
@@ -315,10 +316,11 @@
             norm: e.t,
             cover: e.cv || "",
             album: e.al || "",
+            altAlbum: typeof e.aal === "string" ? e.aal : "",
             year: e.y || 0,
             date: e.rd || "",
             trackCount: e.tc || 0,
-            single: e.at === "single" || e.tc > 0 && e.tc <= 4,
+            single: e.at === "single",
             lyrics: typeof e.ly === "string" ? e.ly : ""
           };
           allTracksUnique.push(track);
@@ -387,7 +389,11 @@
       }
       const list = byTitle.get(normTitle(title));
       if (list) {
-        for (const e of list) if (e.u && accepts(e)) return toPatch(e, false);
+        for (const e of list) {
+          if (!accepts(e)) continue;
+          if (e.u) return toPatch(e, Boolean(e.rn));
+          if (e.rn) namesOnly ??= e;
+        }
       }
       return namesOnly ? toPatch(namesOnly, true) : null;
     }
@@ -477,9 +483,35 @@
         }
         return null;
       },
-      /** The real title of an album VK shows masked («О***** Круг»), by the artist; null when unknown. */
-      albumTitle(masked, artist) {
-        const pattern = maskPattern(masked);
+      /** The real title of an album VK shows censored/renamed («О***** Круг», «Пока рэп не разлучит нас»), by the artist; null when unknown. */
+      albumTitle(vkTitle, artist) {
+        const haystack = ` ${normArtist(artist)} `;
+        if (!renamedAlbums) {
+          renamedAlbums = /* @__PURE__ */ new Map();
+          const seen = /* @__PURE__ */ new Set();
+          for (const list of byTitle.values()) {
+            for (const e of list) {
+              if (!e.al || !e.aal) continue;
+              const normAlt = normTitle(e.aal);
+              if (!normAlt) continue;
+              const key = `${normAlt}\0${e.al}\0${e.a.join(",")}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              const bucket = renamedAlbums.get(normAlt);
+              const item = { al: e.al, a: e.a };
+              if (bucket) bucket.push(item);
+              else renamedAlbums.set(normAlt, [item]);
+            }
+          }
+        }
+        if (renamedAlbums.size > 0) {
+          const candidates = renamedAlbums.get(normTitle(vkTitle));
+          if (candidates) {
+            const hit2 = candidates.find((x) => x.a.some((a) => haystack.includes(` ${a} `)));
+            if (hit2) return hit2.al;
+          }
+        }
+        const pattern = maskPattern(vkTitle);
         if (!pattern) return null;
         if (!albums) {
           albums = [];
@@ -494,7 +526,6 @@
             }
           }
         }
-        const haystack = ` ${normArtist(artist)} `;
         const hit = albums.find((x) => pattern.test(x.norm) && x.a.some((a) => haystack.includes(` ${a} `)));
         return hit ? hit.al : null;
       },
@@ -780,14 +811,20 @@
     const sections = [...Array.isArray(response.catalog?.sections) ? response.catalog.sections : [], ...response.section ? [response.section] : []];
     const blocks = [...sections.flatMap((s) => s && Array.isArray(s.blocks) ? s.blocks : []), ...response.block ? [response.block] : []];
     let heading = "";
+    let headingHasMore = false;
     const out = [];
     for (const b of blocks) {
       if (!b || typeof b !== "object") continue;
       const own = [b.title, b.layout?.title].find((t) => typeof t === "string" && t) || "";
       if (Array.isArray(b.playlists_ids)) {
-        out.push({ block: b, title: own || heading });
+        const hasMore = Boolean(b.next_from || Array.isArray(b.actions) && b.actions.length || headingHasMore);
+        out.push({ block: b, title: own || heading, hasMore });
         heading = "";
-      } else if (own) heading = own;
+        headingHasMore = false;
+      } else if (own) {
+        heading = own;
+        headingHasMore = Array.isArray(b.actions) && b.actions.length > 0;
+      }
     }
     for (const s of sections) {
       const title = typeof s?.title === "string" ? s.title : "";
@@ -835,18 +872,23 @@
       const key = normTitle(title);
       if (!key) continue;
       let group = groups.get(key);
-      if (!group) groups.set(key, group = { key, title, cover: entry.cover, year: 0, date: "", trackCount: 0, markedSingle: false, single: true, tracks: [] });
+      if (!group) groups.set(key, group = { key, title, cover: entry.cover, year: 0, date: "", trackCount: 0, markedSingle: false, single: true, altKeys: [], tracks: [] });
       if (!group.cover && entry.cover) group.cover = entry.cover;
+      if (entry.altAlbum) {
+        const ak = normTitle(entry.altAlbum);
+        if (ak && ak !== group.key && !group.altKeys.includes(ak)) group.altKeys.push(ak);
+      }
       if (group.tracks.some((t) => t.norm === entry.norm)) continue;
       group.tracks.push(entry);
       if (entry.year && (!group.year || entry.year < group.year)) group.year = entry.year;
       if (entry.date && (!group.date || entry.date < group.date)) group.date = entry.date;
       if (entry.trackCount > group.trackCount) group.trackCount = entry.trackCount;
-      if (entry.single) group.markedSingle = true;
+      if (entry.albumType === "single" || entry.single) group.markedSingle = true;
     }
     for (const group of groups.values()) {
-      const isKnownAlbum = group.trackCount >= 5;
-      const isKnownEpOrSingle = group.markedSingle || group.trackCount > 0 && group.trackCount <= 4;
+      const effectiveCount = Math.max(group.trackCount, group.tracks.length);
+      const isKnownAlbum = effectiveCount >= 5;
+      const isKnownEpOrSingle = group.markedSingle || group.trackCount > 0 && effectiveCount <= 4;
       if (!isKnownEpOrSingle && (group.year || group.date) && (isKnownAlbum || group.tracks.length >= 2)) group.single = false;
       delete group.markedSingle;
     }
@@ -880,13 +922,29 @@
     const vkTitles = [...playlists.filter((p) => p.owner_id !== SYNTH_OWNER), ...realAudios].map((x) => x.title);
     if (looksLikeWrongArtist(vkTitles, ownEntries)) return info.reason = `\u0447\u0443\u0436\u043E\u0439 \u0442\u0451\u0437\u043A\u0430 \xAB${artist.name}\xBB`, 0;
     const groups = groupArtistReleases(artistEntries, artist.name);
-    const missing = [...groups.values()].filter((g) => !hasRelease(seen, g.key));
+    const missing = [...groups.values()].filter((g) => !hasRelease(seen, g.key) && !(g.altKeys && g.altKeys.some((k) => hasRelease(seen, k))));
     if (!missing.length) return info.reason = `\u0430\u043B\u044C\u0431\u043E\u043C\u044B \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB \u0438\u0437 \u0441\u043F\u0438\u0441\u043A\u0430: ${groups.size}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
     missing.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || "").localeCompare(a.date || ""));
+    const isTruncatedSlider = (row) => {
+      if (!row || !/slider/i.test(String(row.block.layout?.name || ""))) return false;
+      return Boolean(row.hasMore || row.block.playlists_ids.length >= 10);
+    };
+    const minYearFor = (row) => {
+      if (!isTruncatedSlider(row)) return 0;
+      let min = 0;
+      for (const p of cardsOf(row)) {
+        if (p.owner_id !== SYNTH_OWNER && p.year > 0 && (!min || p.year < min)) min = p.year;
+      }
+      return min;
+    };
+    const rowMinYear = /* @__PURE__ */ new Map();
+    for (const r of [singles, albums]) if (r) rowMinYear.set(r, minYearFor(r));
     let count = 0;
     for (const group of missing.slice(0, MAX_RELEASES)) {
       const row = group.single ? singles : albums || (!dedicatedSingles ? singles : null);
       if (!row) continue;
+      const minYear = rowMinYear.get(row) || 0;
+      if (minYear > 0 && (!group.year || group.year < minYear)) continue;
       const template = cardsOf(row).find(byArtist);
       const sample = row.block.playlists_ids.find((s) => idOf(s) === `${template.owner_id}_${template.id}`) || "";
       const format = sample.split("_").length >= 3 ? 3 : 2;
@@ -1699,6 +1757,32 @@
     return "";
   };
   var keyOf = (owner, id) => ID.test(String(owner)) && ID.test(String(id)) ? `${owner}_${id}` : "";
+  var PROXY_COVER_HOSTS = /* @__PURE__ */ new Set(["avatars.yandex.net", "music-avatars.music.yandex.net"]);
+  var PROXY_COVER_RE = /https:\/\/(?:avatars\.yandex\.net|music-avatars\.music\.yandex\.net|raw\.githubusercontent\.com)\/[^"\\,\s<>']+/gi;
+  function isProxyCoverUrl(url) {
+    if (typeof url !== "string" || !url || url.length > 2048) return false;
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "https:" || u.username || u.password) return false;
+      const host = u.hostname.toLowerCase();
+      if (PROXY_COVER_HOSTS.has(host)) return true;
+      if (host === "raw.githubusercontent.com" && u.pathname.includes("/covers/")) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }
+  function extractProxyCoverUrls(text) {
+    if (typeof text !== "string" || !text) return [];
+    const found = /* @__PURE__ */ new Set();
+    PROXY_COVER_RE.lastIndex = 0;
+    let m;
+    while (m = PROXY_COVER_RE.exec(text)) {
+      const raw = m[0];
+      if (isProxyCoverUrl(raw)) found.add(raw);
+    }
+    return [...found];
+  }
   function createAlbumCovers() {
     const covers = /* @__PURE__ */ new Map();
     const members = /* @__PURE__ */ new Map();
@@ -1865,7 +1949,7 @@
         if (h.onObject(node)) changed = true;
         return;
       }
-      if (h.onMasked && typeof node.title === "string" && node.title.indexOf("*") !== -1 && h.onMasked(node)) changed = true;
+      if (h.onMasked && typeof node.title === "string" && (node.title.indexOf("*") !== -1 || Array.isArray(node.main_artists)) && h.onMasked(node)) changed = true;
       for (const k of Object.keys(node)) {
         const v = node[k];
         if (typeof v === "string") visitString(node, k, v);
@@ -2088,7 +2172,16 @@
         lyricsFlag = true;
         patched++;
       }
-      if (!patch) return lyricsFlag || covered;
+      let albumRenamed = false;
+      if (state2.enabled && obj.album && typeof obj.album.title === "string" && state2.names && typeof state2.names.albumTitle === "function") {
+        const realAlbum = state2.names.albumTitle(obj.album.title, obj.artist);
+        if (realAlbum && realAlbum !== obj.album.title) {
+          obj.album.title = realAlbum;
+          albumRenamed = true;
+          patched++;
+        }
+      }
+      if (!patch) return lyricsFlag || covered || albumRenamed;
       const urlBefore = obj.url;
       const changed = patchObject(obj, patch) > 0;
       if (changed) {
@@ -2097,15 +2190,15 @@
         if (state2.mark && patch.url) obj.title = marked(obj.title);
         onPatched?.(key, Object.keys(patch), urlBefore, obj.url);
       }
-      return changed || lyricsFlag;
+      return changed || lyricsFlag || albumRenamed;
     };
     const applyMasked = (node) => {
       if (!state2.enabled || !state2.names || typeof state2.names.albumTitle !== "function") return false;
       const who = Array.isArray(node.main_artists) ? node.main_artists.map((a) => a && typeof a.name === "string" ? a.name : "").join(" ") : typeof node.artist === "string" ? node.artist : "";
       if (!who) return false;
       const real = state2.names.albumTitle(node.title, who);
-      onMaskedAlbum?.(node.title, who, node.count, !!real);
-      if (!real) return false;
+      if (node.title.includes("*")) onMaskedAlbum?.(node.title, who, node.count, !!real);
+      if (!real || real === node.title) return false;
       node.title = real;
       patched++;
       return true;
@@ -2395,7 +2488,7 @@
     }
     return null;
   }
-  function installPlayerCoverFix({ state: state2, win = window }) {
+  function installPlayerCoverFix({ state: state2, covers = null, win = window }) {
     const doc = win.document;
     if (!doc) return () => {
     };
@@ -2429,13 +2522,20 @@
       const rawArtist = typeof cur[4] === "string" ? cur[4].trim() : "";
       const artist = rawArtist.split(/\s*(?:,|&|feat\.?)\s*/i)[0].trim();
       const raw14 = typeof cur[14] === "string" ? cur[14] : "";
-      let url = raw14.split(",").map((s) => s.trim()).find((s) => /^https?:\/\//i.test(s)) || "";
+      let url = raw14.split(",").map((s) => s.trim()).find((s) => /^https?:\/\//i.test(s) || /^blob:/i.test(s) || /^data:image\//i.test(s)) || "";
       if (!url && state2.synth) {
         const synth = state2.synth.get(`${cur[1]}_${cur[0]}`);
-        if (synth?.thumb?.photo_600 && /^https?:\/\//i.test(synth.thumb.photo_600)) url = synth.thumb.photo_600;
+        if (synth?.thumb?.photo_600 && (/^https?:\/\//i.test(synth.thumb.photo_600) || /^blob:/i.test(synth.thumb.photo_600) || /^data:image\//i.test(synth.thumb.photo_600))) url = synth.thumb.photo_600;
       }
-      if (!url || !/^https:\/\//i.test(url)) return null;
+      if (!url || !/^(?:https:|blob:|data:image\/)/i.test(url)) return null;
       if (cur[1] !== SYNTH_OWNER2 && VK_COVER_HOST.test(url)) return null;
+      if (covers && isProxyCoverUrl(url)) {
+        const cached = covers.getSync(url);
+        if (cached) url = cached;
+        else covers.load(url).then((u) => {
+          if (u) schedule();
+        });
+      }
       return { title, plainTitle: unmarked(title), artist, url };
     };
     const applyCover = (box, url) => {
@@ -2521,6 +2621,117 @@
       clearApplied();
     };
   }
+  var CSP_COVER_SELECTOR = 'img[src*="avatars.yandex.net"], [style*="avatars.yandex.net"], img[src*="music-avatars.music.yandex.net"], [style*="music-avatars.music.yandex.net"], img[src*="raw.githubusercontent.com"], [style*="raw.githubusercontent.com"]';
+  var BG_URL_RE = /url\(\s*(['"]?)(https:\/\/[^'")\s]+)\1\s*\)/gi;
+  function hostOf(url) {
+    try {
+      return new URL(url).hostname.toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+  function installCspCoverFix({ state: state2, covers, win = window }) {
+    const doc = win.document;
+    if (!doc || !covers) return () => {
+    };
+    const cspBlockedHosts = /* @__PURE__ */ new Set();
+    let observer = null;
+    let timer2 = 0;
+    const replaceImg = (img) => {
+      const src = img.getAttribute?.("src") || img.src || "";
+      if (!isProxyCoverUrl(src)) return;
+      const cached = covers.getSync(src);
+      const host = hostOf(src);
+      const needsFix = Boolean(cached) || cspBlockedHosts.has(host) || img.complete && img.naturalWidth === 0;
+      if (!needsFix) return;
+      if (cached) {
+        if (img.src !== cached) img.src = cached;
+        return;
+      }
+      covers.load(src).then((usable) => {
+        if (usable && (img.getAttribute?.("src") === src || img.src === src)) img.src = usable;
+      });
+    };
+    const replaceBg = (el) => {
+      const raw = el.style?.backgroundImage || "";
+      if (!raw || !raw.includes("https://")) return;
+      BG_URL_RE.lastIndex = 0;
+      const urls = [];
+      let m;
+      while (m = BG_URL_RE.exec(raw)) {
+        if (isProxyCoverUrl(m[2])) urls.push(m[2]);
+      }
+      if (!urls.length) return;
+      let next = raw;
+      let changed = false;
+      for (const u of new Set(urls)) {
+        const cached = covers.getSync(u);
+        if (cached) {
+          next = next.split(u).join(cached);
+          changed = true;
+        } else if (cspBlockedHosts.has(hostOf(u))) {
+          covers.load(u).then((usable) => {
+            if (usable && el.style?.backgroundImage?.includes(u)) {
+              el.style.backgroundImage = el.style.backgroundImage.split(u).join(usable);
+            }
+          });
+        }
+      }
+      if (changed && el.style.backgroundImage !== next) el.style.backgroundImage = next;
+    };
+    const scan = () => {
+      timer2 = 0;
+      if (!state2.enabled || !doc.body) return;
+      let nodes;
+      try {
+        nodes = doc.querySelectorAll(CSP_COVER_SELECTOR);
+      } catch {
+        return;
+      }
+      for (const el of nodes) {
+        if (el.tagName === "IMG") replaceImg(el);
+        if (el.style?.backgroundImage) replaceBg(el);
+      }
+    };
+    const schedule = () => {
+      if (!timer2) timer2 = setTimeout(scan, 150);
+    };
+    const onCsp = (e) => {
+      const dir = String(e.effectiveDirective || e.violatedDirective || "");
+      if (!dir.startsWith("img-src")) return;
+      const host = hostOf(e.blockedURI || "");
+      if (host === "avatars.yandex.net" || host === "music-avatars.music.yandex.net" || host === "raw.githubusercontent.com") {
+        cspBlockedHosts.add(host);
+        schedule();
+      }
+    };
+    const onImgError = (e) => {
+      const target = e.target;
+      if (!target || target.tagName !== "IMG") return;
+      const src = target.getAttribute?.("src") || target.src || "";
+      if (!isProxyCoverUrl(src)) return;
+      cspBlockedHosts.add(hostOf(src));
+      replaceImg(target);
+    };
+    const start = () => {
+      if (!doc.documentElement) return;
+      doc.addEventListener("securitypolicyviolation", onCsp);
+      doc.addEventListener("error", onImgError, true);
+      if (typeof win.MutationObserver === "function") {
+        observer = new win.MutationObserver(schedule);
+        observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "style"] });
+      }
+      scan();
+    };
+    if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start, { once: true });
+    else start();
+    return () => {
+      if (timer2) clearTimeout(timer2);
+      observer?.disconnect();
+      doc.removeEventListener("securitypolicyviolation", onCsp);
+      doc.removeEventListener("error", onImgError, true);
+    };
+  }
 
   // src/inject/hooks.js
   var VK_HOST = /(?:^|\.)vk\.(?:ru|com)$/i;
@@ -2534,7 +2745,7 @@
       return null;
     }
   }
-  function installHooks({ win = window, state: state2, engine: engine2, probe: probe2 = null }) {
+  function installHooks({ win = window, state: state2, engine: engine2, probe: probe2 = null, covers = null }) {
     const XHR = win.XMLHttpRequest.prototype;
     const originalOpen = XHR.open;
     const originalFetch = win.fetch;
@@ -2657,8 +2868,9 @@
               const hit = cache.get(this);
               if (hit && hit.raw === value) return hit.out;
               const out = run(href, value, requestOf(href, bodies.get(this)));
-              cache.set(this, { raw: value, out });
-              return out;
+              const withCovers = out !== value && covers ? covers.rewriteTextSync(out) : out;
+              cache.set(this, { raw: value, out: withCovers });
+              return withCovers;
             }
             if (prop === "response" && this.responseType === "json" && typeof value === "object" && !jsonDone.has(value)) {
               jsonDone.add(value);
@@ -2711,10 +2923,11 @@
             const text = await response.clone().text();
             const out = run(href, text, requestOf(href, bodyStr));
             if (out === text) return response;
+            const withCovers = covers ? await covers.rewriteTextAsync(out) : out;
             const headers = new Headers(response.headers);
             headers.delete("content-length");
             headers.delete("content-encoding");
-            const copy = new Response(out, { status: response.status, statusText: response.statusText, headers });
+            const copy = new Response(withCovers, { status: response.status, statusText: response.statusText, headers });
             try {
               Object.defineProperty(copy, "url", { value: response.url });
             } catch {
@@ -2953,7 +3166,7 @@
         const pics = [];
         let rowEl = node.parentElement;
         for (let i = 0; i < 10 && rowEl.parentElement && !rowEl.querySelector('img, [style*="background-image"]'); i++) rowEl = rowEl.parentElement;
-        const hostOf = (u) => {
+        const hostOf2 = (u) => {
           try {
             return new URL(u, win.location.href).hostname.replace(/\d+/g, "#");
           } catch {
@@ -2961,10 +3174,10 @@
           }
         };
         for (const el of [...rowEl.querySelectorAll('img, [style*="background-image"]')].slice(0, 3)) {
-          if (el.tagName === "IMG") pics.push(`img ${hostOf(el.currentSrc || el.src || "")} ${el.naturalWidth || 0}x${el.naturalHeight || 0}`);
+          if (el.tagName === "IMG") pics.push(`img ${hostOf2(el.currentSrc || el.src || "")} ${el.naturalWidth || 0}x${el.naturalHeight || 0}`);
           else {
             const m = /url\(["']?([^"')]+)/.exec(el.getAttribute("style") || "");
-            pics.push(`bg ${m ? hostOf(m[1]) : "?"}`);
+            pics.push(`bg ${m ? hostOf2(m[1]) : "?"}`);
           }
         }
         return parts.join(" < ") + (pics.length ? ` || \u043E\u0431\u043B\u043E\u0436\u043A\u0430: ${pics.join("; ")}` : " || \u043E\u0431\u043B\u043E\u0436\u043A\u0430: \u043D\u0435\u0442 \u044D\u043B\u0435\u043C\u0435\u043D\u0442\u0430 \u0441 \u043A\u0430\u0440\u0442\u0438\u043D\u043A\u043E\u0439");
@@ -3045,7 +3258,7 @@
     const answers = /* @__PURE__ */ new Map();
     const coverHosts = /* @__PURE__ */ new Map();
     const brokenImages = /* @__PURE__ */ new Map();
-    const hostOf = (address) => {
+    const hostOf2 = (address) => {
       try {
         return new URL(address, win.location?.href).hostname.replace(/\d+/g, "#");
       } catch {
@@ -3058,7 +3271,7 @@
         (e) => {
           const el = e.target;
           if (!el || el.tagName !== "IMG") return;
-          const key = `${hostOf(el.currentSrc || el.src)}${el.crossOrigin != null ? " (crossorigin)" : ""}`;
+          const key = `${hostOf2(el.currentSrc || el.src)}${el.crossOrigin != null ? " (crossorigin)" : ""}`;
           if (brokenImages.size < 12 || brokenImages.has(key)) brokenImages.set(key, (brokenImages.get(key) || 0) + 1);
         },
         true
@@ -3101,7 +3314,7 @@
       },
       /** A cover was put on a track: see once per host whether the page can load such pictures. */
       cover(address) {
-        const host = hostOf(address);
+        const host = hostOf2(address);
         if (!host || coverHosts.has(host) || coverHosts.size >= 6 || typeof win.Image !== "function") return;
         const result = { plain: "\u0436\u0434\u0451\u043C", cors: "\u0436\u0434\u0451\u043C" };
         coverHosts.set(host, result);
@@ -3414,11 +3627,11 @@
                 seenEls.add(el);
                 const cls = String(el.getAttribute("class") || "").split(/\s+/).filter(Boolean).slice(0, 3).join(".").slice(0, 60);
                 if (el.tagName === "IMG") {
-                  const h = hostOf(el.currentSrc || el.src || "");
+                  const h = hostOf2(el.currentSrc || el.src || "");
                   dom.push(`img${cls ? `.${cls}` : ""}: ${h || "\u0431\u0435\u0437 src"} ${el.naturalWidth || 0}x${el.naturalHeight || 0}`);
                 } else {
                   const m = /url\(["']?([^"')]+)/.exec(el.getAttribute("style") || "");
-                  const h = m ? hostOf(m[1]) : "";
+                  const h = m ? hostOf2(m[1]) : "";
                   dom.push(`${el.tagName.toLowerCase()}${cls ? `.${cls}` : ""}: bg ${h || "\u043D\u0435\u0442"}`);
                 }
               }
@@ -3498,9 +3711,173 @@
     pending.set(key, [key, String(title).slice(0, 200), String(artist).slice(0, 200)]);
     if (!timer) timer = setTimeout(flushSeen, 500);
   }
-  var engine = createEngine(state, { onSeen, log: (...args) => console.log("[FckCensor VK]", ...args), onNameMiss: (...args) => probe.nameMiss(...args), onPatched: (...args) => probe.patched(...args), onObjectSeen: (o, matched) => probe.object(o, matched), onInserted: (n) => probe.inserted(n), onMaskedAlbum: (title, artist, count, ok) => probe.maskedTitle("\u0430\u043B\u044C\u0431\u043E\u043C/\u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442", title, artist, 0, ok), onInsertNote: (url, text, kind) => probe.insertNote(url, text, kind), onArrayItem: (item, ix, matched) => probe.arrayItem(item, ix, matched), onTrack: (...args) => state.lyrics.note(...args), onLyrics: (note) => probe.lyrics(note), onAnswer: (method, params, done) => probe.answered(method, params, done), onCover: (url) => probe.cover(url) });
-  installHooks({ state, engine, probe });
-  installPlayerCoverFix({ state });
+  var COVER_CACHE_LIMIT = 400;
+  var COVER_URL_CAP = 25;
+  var COVER_TIMEOUT_MS = 2500;
+  function dataUrlToBlob(dataUrl) {
+    try {
+      const comma = dataUrl.indexOf(",");
+      if (comma === -1) return null;
+      const header = dataUrl.slice(0, comma);
+      const mimeMatch = /^data:([^;,]+)/i.exec(header);
+      const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+      if (!mime.startsWith("image/")) return null;
+      const bin = atob(dataUrl.slice(comma + 1));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: mime });
+    } catch {
+      return null;
+    }
+  }
+  function createCoverLoader() {
+    const resolved = /* @__PURE__ */ new Map();
+    const inflight = /* @__PURE__ */ new Map();
+    const waiters = /* @__PURE__ */ new Map();
+    let seq = 0;
+    let blobOk = null;
+    const testBlob = (url) => new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer2);
+        resolve(ok);
+      };
+      const timer2 = setTimeout(() => finish(false), 300);
+      try {
+        const img = new Image();
+        img.onload = () => finish(true);
+        img.onerror = () => finish(false);
+        img.src = url;
+      } catch {
+        finish(false);
+      }
+    });
+    const remember = (orig, usable) => {
+      if (!usable) return "";
+      resolved.delete(orig);
+      resolved.set(orig, usable);
+      while (resolved.size > COVER_CACHE_LIMIT) {
+        const [oldKey, oldVal] = resolved.entries().next().value;
+        resolved.delete(oldKey);
+        if (typeof oldVal === "string" && oldVal.startsWith("blob:")) {
+          try {
+            URL.revokeObjectURL(oldVal);
+          } catch {
+          }
+        }
+      }
+      return usable;
+    };
+    const requestDataUrl = (url) => new Promise((resolve) => {
+      const id = ++seq;
+      const timer2 = setTimeout(() => {
+        waiters.delete(id);
+        resolve("");
+      }, COVER_TIMEOUT_MS);
+      waiters.set(id, (dataUrl) => {
+        clearTimeout(timer2);
+        resolve(typeof dataUrl === "string" && dataUrl.startsWith("data:image/") ? dataUrl : "");
+      });
+      emit(document, EVT_TO_EXT, { t: "cover", id, url });
+    });
+    const toUsableUrl = async (dataUrl) => {
+      if (!dataUrl) return "";
+      if (blobOk === false) return dataUrl;
+      const blob = dataUrlToBlob(dataUrl);
+      if (!blob) return dataUrl;
+      let blobUrl = "";
+      try {
+        blobUrl = URL.createObjectURL(blob);
+      } catch {
+        blobOk = false;
+        return dataUrl;
+      }
+      if (blobOk === null) {
+        const ok = await testBlob(blobUrl);
+        blobOk = ok;
+        if (!ok) {
+          try {
+            URL.revokeObjectURL(blobUrl);
+          } catch {
+          }
+          return dataUrl;
+        }
+      }
+      return blobUrl;
+    };
+    const load = (url) => {
+      if (!isProxyCoverUrl(url)) return Promise.resolve("");
+      if (resolved.has(url)) return Promise.resolve(resolved.get(url));
+      if (inflight.has(url)) return inflight.get(url);
+      const job = requestDataUrl(url).then((dataUrl) => dataUrl ? toUsableUrl(dataUrl) : "").then((usable) => usable ? remember(url, usable) : "").catch(() => "").finally(() => inflight.delete(url));
+      inflight.set(url, job);
+      return job;
+    };
+    const getSync = (url) => resolved.get(url) || "";
+    const rewriteTextSync = (text) => {
+      if (typeof text !== "string" || !resolved.size) return text;
+      let out = text;
+      for (const [orig, rep] of resolved) {
+        if (rep && out.includes(orig)) out = out.split(orig).join(rep);
+      }
+      return out;
+    };
+    const rewriteTextAsync = async (text) => {
+      if (typeof text !== "string" || !text) return text;
+      const urls = extractProxyCoverUrls(text).slice(0, COVER_URL_CAP);
+      if (!urls.length) return text;
+      const missing = urls.filter((u) => !resolved.has(u));
+      if (missing.length) {
+        let capTimer = 0;
+        const cap = new Promise((resolve) => {
+          capTimer = setTimeout(resolve, COVER_TIMEOUT_MS);
+        });
+        try {
+          await Promise.race([Promise.all(missing.map((u) => load(u))), cap]);
+        } finally {
+          clearTimeout(capTimer);
+        }
+      }
+      let out = text;
+      for (const orig of urls) {
+        const rep = resolved.get(orig);
+        if (rep && out.includes(orig)) out = out.split(orig).join(rep);
+      }
+      return out;
+    };
+    const resolveReply = (id, dataUrl) => {
+      const fn = waiters.get(id);
+      if (fn) {
+        waiters.delete(id);
+        fn(dataUrl);
+      }
+    };
+    return { getSync, load, rewriteTextSync, rewriteTextAsync, resolveReply };
+  }
+  var coverLoader = createCoverLoader();
+  var engine = createEngine(state, {
+    onSeen,
+    log: (...args) => console.log("[FckCensor VK]", ...args),
+    onNameMiss: (...args) => probe.nameMiss(...args),
+    onPatched: (...args) => probe.patched(...args),
+    onObjectSeen: (o, matched) => probe.object(o, matched),
+    onInserted: (n) => probe.inserted(n),
+    onMaskedAlbum: (title, artist, count, ok) => probe.maskedTitle("\u0430\u043B\u044C\u0431\u043E\u043C/\u043F\u043B\u0435\u0439\u043B\u0438\u0441\u0442", title, artist, 0, ok),
+    onInsertNote: (url, text, kind) => probe.insertNote(url, text, kind),
+    onArrayItem: (item, ix, matched) => probe.arrayItem(item, ix, matched),
+    onTrack: (...args) => state.lyrics.note(...args),
+    onLyrics: (note) => probe.lyrics(note),
+    onAnswer: (method, params, done) => probe.answered(method, params, done),
+    onCover: (url) => {
+      probe.cover(url);
+      if (isProxyCoverUrl(url)) coverLoader.load(url);
+    }
+  });
+  installHooks({ state, engine, probe, covers: coverLoader });
+  installPlayerCoverFix({ state, covers: coverLoader });
+  installCspCoverFix({ state, covers: coverLoader });
   function regexFrom(pattern) {
     try {
       return new RegExp(pattern, "i");
@@ -3553,6 +3930,8 @@
         const trace = typeof message.trace === "string" ? message.trace : "";
         waiter({ lines, timestamps, source, trace });
       }
+    } else if (message.t === "cover") {
+      coverLoader.resolveReply(message.id, message.dataUrl);
     } else if (message.t === "delta") {
       for (const [key, patch] of message.set || []) state.patches.set(key, patch);
       for (const key of message.del || []) state.patches.delete(key);

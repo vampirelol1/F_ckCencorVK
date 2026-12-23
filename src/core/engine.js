@@ -182,7 +182,16 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
             lyricsFlag = true
             patched++
         }
-        if (!patch) return lyricsFlag || covered
+        let albumRenamed = false
+        if (state.enabled && obj.album && typeof obj.album.title === 'string' && state.names && typeof state.names.albumTitle === 'function') {
+            const realAlbum = state.names.albumTitle(obj.album.title, obj.artist)
+            if (realAlbum && realAlbum !== obj.album.title) {
+                obj.album.title = realAlbum
+                albumRenamed = true
+                patched++
+            }
+        }
+        if (!patch) return lyricsFlag || covered || albumRenamed
         const urlBefore = obj.url
         const changed = patchObject(obj, patch) > 0
         if (changed) {
@@ -191,7 +200,7 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
             if (state.mark && patch.url) obj.title = marked(obj.title)
             onPatched?.(key, Object.keys(patch), urlBefore, obj.url)
         }
-        return changed || lyricsFlag
+        return changed || lyricsFlag || albumRenamed
     }
 
     // Albums and playlists whose title VK masks with asterisks: the real title is known when the list has a track of that album.
@@ -200,8 +209,8 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
         const who = Array.isArray(node.main_artists) ? node.main_artists.map(a => (a && typeof a.name === 'string' ? a.name : '')).join(' ') : typeof node.artist === 'string' ? node.artist : ''
         if (!who) return false
         const real = state.names.albumTitle(node.title, who)
-        onMaskedAlbum?.(node.title, who, node.count, !!real)
-        if (!real) return false
+        if (node.title.includes('*')) onMaskedAlbum?.(node.title, who, node.count, !!real)
+        if (!real || real === node.title) return false
         node.title = real
         patched++
         return true

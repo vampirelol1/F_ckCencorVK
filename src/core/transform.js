@@ -67,7 +67,7 @@ export function walk(root, h) {
             if (h.onObject(node)) changed = true
             return
         }
-        if (h.onMasked && typeof node.title === 'string' && node.title.indexOf('*') !== -1 && h.onMasked(node)) changed = true
+        if (h.onMasked && typeof node.title === 'string' && (node.title.indexOf('*') !== -1 || Array.isArray(node.main_artists)) && h.onMasked(node)) changed = true
         for (const k of Object.keys(node)) {
             const v = node[k]
             if (typeof v === 'string') visitString(node, k, v)

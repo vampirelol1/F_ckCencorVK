@@ -2,6 +2,7 @@
 // Never inserts or removes DOM nodes: only sets background-image on the square placeholder box
 // and dims its music-note SVG while a synthetic or non-VK-hosted track is playing.
 
+import { isProxyCoverUrl } from '../core/covers.js'
 import { unmarked } from '../core/mark.js'
 
 const VK_COVER_HOST = /\.(?:vkuserphoto\.ru|userapi\.com)\//i
@@ -126,7 +127,7 @@ export function findPlaceholderBox(titleEl, { win = window, artist = '' } = {}) 
     return null
 }
 
-export function installPlayerCoverFix({ state, win = window }) {
+export function installPlayerCoverFix({ state, covers = null, win = window }) {
     const doc = win.document
     if (!doc) return () => {}
 
@@ -162,13 +163,18 @@ export function installPlayerCoverFix({ state, win = window }) {
         const rawArtist = typeof cur[4] === 'string' ? cur[4].trim() : ''
         const artist = rawArtist.split(/\s*(?:,|&|feat\.?)\s*/i)[0].trim()
         const raw14 = typeof cur[14] === 'string' ? cur[14] : ''
-        let url = raw14.split(',').map(s => s.trim()).find(s => /^https?:\/\//i.test(s)) || ''
+        let url = raw14.split(',').map(s => s.trim()).find(s => /^https?:\/\//i.test(s) || /^blob:/i.test(s) || /^data:image\//i.test(s)) || ''
         if (!url && state.synth) {
             const synth = state.synth.get(`${cur[1]}_${cur[0]}`)
-            if (synth?.thumb?.photo_600 && /^https?:\/\//i.test(synth.thumb.photo_600)) url = synth.thumb.photo_600
+            if (synth?.thumb?.photo_600 && (/^https?:\/\//i.test(synth.thumb.photo_600) || /^blob:/i.test(synth.thumb.photo_600) || /^data:image\//i.test(synth.thumb.photo_600))) url = synth.thumb.photo_600
         }
-        if (!url || !/^https:\/\//i.test(url)) return null
+        if (!url || !(/^(?:https:|blob:|data:image\/)/i.test(url))) return null
         if (cur[1] !== SYNTH_OWNER && VK_COVER_HOST.test(url)) return null
+        if (covers && isProxyCoverUrl(url)) {
+            const cached = covers.getSync(url)
+            if (cached) url = cached
+            else covers.load(url).then(u => { if (u) schedule() })
+        }
         return { title, plainTitle: unmarked(title), artist, url }
     }
 
@@ -254,5 +260,133 @@ export function installPlayerCoverFix({ state, win = window }) {
         if (interval) clearInterval(interval)
         observer?.disconnect()
         clearApplied()
+    }
+}
+
+const CSP_COVER_SELECTOR =
+    'img[src*="avatars.yandex.net"], [style*="avatars.yandex.net"], img[src*="music-avatars.music.yandex.net"], [style*="music-avatars.music.yandex.net"], img[src*="raw.githubusercontent.com"], [style*="raw.githubusercontent.com"]'
+const BG_URL_RE = /url\(\s*(['"]?)(https:\/\/[^'")\s]+)\1\s*\)/gi
+
+function hostOf(url) {
+    try {
+        return new URL(url).hostname.toLowerCase()
+    } catch {
+        return ''
+    }
+}
+
+/**
+ * Fallback DOM cover rewriter for images/backgrounds already rendered from external cover hosts
+ * that VK's Content-Security-Policy (img-src) blocks.
+ */
+export function installCspCoverFix({ state, covers, win = window }) {
+    const doc = win.document
+    if (!doc || !covers) return () => {}
+
+    const cspBlockedHosts = new Set()
+    let observer = null
+    let timer = 0
+
+    const replaceImg = img => {
+        const src = img.getAttribute?.('src') || img.src || ''
+        if (!isProxyCoverUrl(src)) return
+        const cached = covers.getSync(src)
+        const host = hostOf(src)
+        const needsFix = Boolean(cached) || cspBlockedHosts.has(host) || (img.complete && img.naturalWidth === 0)
+        if (!needsFix) return
+        if (cached) {
+            if (img.src !== cached) img.src = cached
+            return
+        }
+        covers.load(src).then(usable => {
+            if (usable && (img.getAttribute?.('src') === src || img.src === src)) img.src = usable
+        })
+    }
+
+    const replaceBg = el => {
+        const raw = el.style?.backgroundImage || ''
+        if (!raw || !raw.includes('https://')) return
+        BG_URL_RE.lastIndex = 0
+        const urls = []
+        let m
+        while ((m = BG_URL_RE.exec(raw))) {
+            if (isProxyCoverUrl(m[2])) urls.push(m[2])
+        }
+        if (!urls.length) return
+        let next = raw
+        let changed = false
+        for (const u of new Set(urls)) {
+            const cached = covers.getSync(u)
+            if (cached) {
+                next = next.split(u).join(cached)
+                changed = true
+            } else if (cspBlockedHosts.has(hostOf(u))) {
+                covers.load(u).then(usable => {
+                    if (usable && el.style?.backgroundImage?.includes(u)) {
+                        el.style.backgroundImage = el.style.backgroundImage.split(u).join(usable)
+                    }
+                })
+            }
+        }
+        if (changed && el.style.backgroundImage !== next) el.style.backgroundImage = next
+    }
+
+    const scan = () => {
+        timer = 0
+        if (!state.enabled || !doc.body) return
+        let nodes
+        try {
+            nodes = doc.querySelectorAll(CSP_COVER_SELECTOR)
+        } catch {
+            return
+        }
+        for (const el of nodes) {
+            if (el.tagName === 'IMG') replaceImg(el)
+            if (el.style?.backgroundImage) replaceBg(el)
+        }
+    }
+
+    const schedule = () => {
+        if (!timer) timer = setTimeout(scan, 150)
+    }
+
+    const onCsp = e => {
+        const dir = String(e.effectiveDirective || e.violatedDirective || '')
+        if (!dir.startsWith('img-src')) return
+        const host = hostOf(e.blockedURI || '')
+        if (host === 'avatars.yandex.net' || host === 'music-avatars.music.yandex.net' || host === 'raw.githubusercontent.com') {
+            cspBlockedHosts.add(host)
+            schedule()
+        }
+    }
+
+    const onImgError = e => {
+        const target = e.target
+        if (!target || target.tagName !== 'IMG') return
+        const src = target.getAttribute?.('src') || target.src || ''
+        if (!isProxyCoverUrl(src)) return
+        cspBlockedHosts.add(hostOf(src))
+        replaceImg(target)
+    }
+
+    const start = () => {
+        if (!doc.documentElement) return
+        doc.addEventListener('securitypolicyviolation', onCsp)
+        doc.addEventListener('error', onImgError, true)
+        if (typeof win.MutationObserver === 'function') {
+            observer = new win.MutationObserver(schedule)
+            observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'style'] })
+        }
+        scan()
+    }
+
+    if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', start, { once: true })
+    else start()
+
+    return () => {
+        if (timer) clearTimeout(timer)
+        observer?.disconnect()
+        doc.removeEventListener('securitypolicyviolation', onCsp)
+        doc.removeEventListener('error', onImgError, true)
     }
 }

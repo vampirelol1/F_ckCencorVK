@@ -145,8 +145,14 @@ export function buildNameEntries(candidates, names) {
         const rd = typeof c.date === 'string' && c.date ? c.date : !yandexMismatch && typeof n?.rd === 'string' ? n.rd : ''
         const at = c.albumType || (!yandexMismatch && (n?.at === 'single' || n?.at === 'compilation') ? n.at : '')
         const tc = c.trackCount > 0 ? c.trackCount : !yandexMismatch && n?.tc > 0 ? n.tc : 0
-        const came = { ...(y > 0 ? { y } : {}), ...(rd ? { rd } : {}), ...(at ? { at } : {}), ...(tc > 0 ? { tc } : {}) }
-        for (const t of titles) entries.push({ t, a: artists, d, u: c.titleOnly ? '' : c.url, T, A, ...(aa.length ? { aa } : {}), ...(cv ? { cv } : {}), ...(al ? { al } : {}), ...(c.ly ? { ly: c.ly } : {}), ...came })
+        const altAl = !yandexMismatch && typeof n?.al === 'string' && n.al && normTitle(n.al) !== normTitle(al) ? n.al.slice(0, 300) : ''
+        const came = { ...(y > 0 ? { y } : {}), ...(rd ? { rd } : {}), ...(at ? { at } : {}), ...(tc > 0 ? { tc } : {}), ...(altAl ? { aal: altAl } : {}) }
+        const cNorm = normTitle(c.title)
+        const nNorm = normTitle(n?.t)
+        for (const t of titles) {
+            const rn = !yandexMismatch && cNorm && t === nNorm && t !== cNorm ? { rn: 1 } : {}
+            entries.push({ t, a: artists, d, u: c.titleOnly ? '' : c.url, T, A, ...(aa.length ? { aa } : {}), ...(cv ? { cv } : {}), ...(al ? { al } : {}), ...(c.ly ? { ly: c.ly } : {}), ...came, ...rn })
+        }
     }
     return { entries, unresolved }
 }
@@ -166,6 +172,7 @@ export function createNameIndex(entries = []) {
     let allTracksUnique = null
     let all = null
     let albums = null
+    let renamedAlbums = null
 
     function ensureArtists() {
         if (byArtist && artistCatalog && allTracksUnique) return
@@ -190,10 +197,11 @@ export function createNameIndex(entries = []) {
                     norm: e.t,
                     cover: e.cv || '',
                     album: e.al || '',
+                    altAlbum: typeof e.aal === 'string' ? e.aal : '',
                     year: e.y || 0,
                     date: e.rd || '',
                     trackCount: e.tc || 0,
-                    single: e.at === 'single' || (e.tc > 0 && e.tc <= 4),
+                    single: e.at === 'single',
                     lyrics: typeof e.ly === 'string' ? e.ly : '',
                 }
                 allTracksUnique.push(track)
@@ -266,7 +274,13 @@ export function createNameIndex(entries = []) {
             }
         }
         const list = byTitle.get(normTitle(title))
-        if (list) for (const e of list) if (e.u && accepts(e)) return toPatch(e, false)
+        if (list) {
+            for (const e of list) {
+                if (!accepts(e)) continue
+                if (e.u) return toPatch(e, Boolean(e.rn))
+                if (e.rn) namesOnly ??= e
+            }
+        }
         return namesOnly ? toPatch(namesOnly, true) : null
     }
 
@@ -354,9 +368,35 @@ export function createNameIndex(entries = []) {
             if (list) for (const e of list) if (e.ly && accepts(e)) return e.ly
             return null
         },
-        /** The real title of an album VK shows masked («О***** Круг»), by the artist; null when unknown. */
-        albumTitle(masked, artist) {
-            const pattern = maskPattern(masked)
+        /** The real title of an album VK shows censored/renamed («О***** Круг», «Пока рэп не разлучит нас»), by the artist; null when unknown. */
+        albumTitle(vkTitle, artist) {
+            const haystack = ` ${normArtist(artist)} `
+            if (!renamedAlbums) {
+                renamedAlbums = new Map()
+                const seen = new Set()
+                for (const list of byTitle.values()) {
+                    for (const e of list) {
+                        if (!e.al || !e.aal) continue
+                        const normAlt = normTitle(e.aal)
+                        if (!normAlt) continue
+                        const key = `${normAlt}\u0000${e.al}\u0000${e.a.join(',')}`
+                        if (seen.has(key)) continue
+                        seen.add(key)
+                        const bucket = renamedAlbums.get(normAlt)
+                        const item = { al: e.al, a: e.a }
+                        if (bucket) bucket.push(item)
+                        else renamedAlbums.set(normAlt, [item])
+                    }
+                }
+            }
+            if (renamedAlbums.size > 0) {
+                const candidates = renamedAlbums.get(normTitle(vkTitle))
+                if (candidates) {
+                    const hit = candidates.find(x => x.a.some(a => haystack.includes(` ${a} `)))
+                    if (hit) return hit.al
+                }
+            }
+            const pattern = maskPattern(vkTitle)
             if (!pattern) return null
             if (!albums) {
                 albums = []
@@ -371,7 +411,6 @@ export function createNameIndex(entries = []) {
                     }
                 }
             }
-            const haystack = ` ${normArtist(artist)} `
             const hit = albums.find(x => pattern.test(x.norm) && x.a.some(a => haystack.includes(` ${a} `)))
             return hit ? hit.al : null
         },

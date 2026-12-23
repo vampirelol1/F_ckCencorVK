@@ -21,6 +21,37 @@ const pick = photo => {
 
 const keyOf = (owner, id) => (ID.test(String(owner)) && ID.test(String(id)) ? `${owner}_${id}` : '')
 
+const PROXY_COVER_HOSTS = new Set(['avatars.yandex.net', 'music-avatars.music.yandex.net'])
+const PROXY_COVER_RE = /https:\/\/(?:avatars\.yandex\.net|music-avatars\.music\.yandex\.net|raw\.githubusercontent\.com)\/[^"\\,\s<>']+/gi
+
+/** True only for external cover image URLs allowed to be proxied by the extension service worker. */
+export function isProxyCoverUrl(url) {
+    if (typeof url !== 'string' || !url || url.length > 2048) return false
+    try {
+        const u = new URL(url)
+        if (u.protocol !== 'https:' || u.username || u.password) return false
+        const host = u.hostname.toLowerCase()
+        if (PROXY_COVER_HOSTS.has(host)) return true
+        if (host === 'raw.githubusercontent.com' && u.pathname.includes('/covers/')) return true
+        return false
+    } catch {
+        return false
+    }
+}
+
+/** Extract unique proxyable cover URLs from a raw JSON/HTML response string. */
+export function extractProxyCoverUrls(text) {
+    if (typeof text !== 'string' || !text) return []
+    const found = new Set()
+    PROXY_COVER_RE.lastIndex = 0
+    let m
+    while ((m = PROXY_COVER_RE.exec(text))) {
+        const raw = m[0]
+        if (isProxyCoverUrl(raw)) found.add(raw)
+    }
+    return [...found]
+}
+
 export function createAlbumCovers() {
     const covers = new Map() // album key -> address
     const members = new Map() // track key -> album key, from «which tracks does this album have»

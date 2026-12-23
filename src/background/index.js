@@ -4,6 +4,7 @@
 // when the host is blocked. Here the last good list stays in storage and keeps working, a refresh is conditional
 // (ETag / 304), and a failed refresh only records the error.
 
+import { isProxyCoverUrl } from '../core/covers.js'
 import { compileExtraNames, compileList, compileYandexList, isYandexList, safeUrl } from '../core/list.js'
 import { buildNameEntries } from '../core/names.js'
 import { rebuildNames, resolveNames } from './names.js'
@@ -217,7 +218,62 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (changes.settings || changes.remote_meta || changes.yandex_meta) syncActionIcon()
 })
 
+const COVER_MAX_BYTES = 2 * 1024 * 1024
+const COVER_CACHE_LIMIT = 300
+const COVER_TIMEOUT_MS = 8000
+const coverCache = new Map() // url -> dataUrl
+const coverInflight = new Map() // url -> Promise<string>
+
+function bytesToBase64(bytes) {
+    let binary = ''
+    const chunk = 8192
+    for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+    }
+    return btoa(binary)
+}
+
+async function fetchCoverDataUrl(url) {
+    if (!isProxyCoverUrl(url)) return ''
+    if (coverCache.has(url)) {
+        const hit = coverCache.get(url)
+        coverCache.delete(url)
+        coverCache.set(url, hit)
+        return hit
+    }
+    if (coverInflight.has(url)) return coverInflight.get(url)
+    const job = (async () => {
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), COVER_TIMEOUT_MS)
+        try {
+            const response = await fetch(url, { credentials: 'omit', redirect: 'follow', signal: controller.signal })
+            if (!response.ok) return ''
+            const rawType = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
+            if (!rawType.startsWith('image/')) return ''
+            if (Number(response.headers.get('content-length')) > COVER_MAX_BYTES) return ''
+            const buf = await response.arrayBuffer()
+            if (!buf.byteLength || buf.byteLength > COVER_MAX_BYTES) return ''
+            const dataUrl = `data:${rawType};base64,${bytesToBase64(new Uint8Array(buf))}`
+            coverCache.delete(url)
+            coverCache.set(url, dataUrl)
+            while (coverCache.size > COVER_CACHE_LIMIT) coverCache.delete(coverCache.keys().next().value)
+            return dataUrl
+        } catch {
+            return ''
+        } finally {
+            clearTimeout(timer)
+            coverInflight.delete(url)
+        }
+    })()
+    coverInflight.set(url, job)
+    return job
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === 'fck:cover') {
+        fetchCoverDataUrl(message.url).then(dataUrl => sendResponse({ dataUrl: dataUrl || '' }))
+        return true
+    }
     if (message?.type === 'fck:resolve-names') {
         resolveNames().then(sendResponse)
         return true

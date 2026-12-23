@@ -1,4 +1,19 @@
 (() => {
+  // src/core/ids.js
+  var KEY_RE = /^-?\d{1,20}_\d{1,20}$/;
+  function isTrackKey(value) {
+    return typeof value === "string" && KEY_RE.test(value);
+  }
+  var REF_RE = /(-?\d{1,20})_(\d{1,20})/;
+  function parseTrackRef(input) {
+    if (typeof input !== "string") return null;
+    const m = REF_RE.exec(input.trim());
+    return m ? `${m[1]}_${m[2]}` : null;
+  }
+
+  // src/core/audio-item.js
+  var DEFAULT_INDEX = Object.freeze({ id: 0, owner: 1, url: 2, title: 3, artist: 4, duration: 5, covers: 14, subtitle: 16 });
+
   // src/core/text.js
   var ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
   function escapeHtml(s) {
@@ -16,6 +31,60 @@
   var CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]/g;
   function cleanText(s) {
     return String(s).replace(CONTROL, "").trim();
+  }
+
+  // src/core/list.js
+  var LIMITS = Object.freeze({ maxEntries: 2e5, text: 512, url: 2048, covers: 8, maxDuration: 86400 });
+  function safeUrl(value, { allowBlob = false } = {}) {
+    if (typeof value !== "string" || value.length > LIMITS.url) return null;
+    let u;
+    try {
+      u = new URL(value);
+    } catch {
+      return null;
+    }
+    if (u.username || u.password) return null;
+    if (u.protocol === "https:") return u.href;
+    if (allowBlob && u.protocol === "blob:") return u.href;
+    return null;
+  }
+  function sanitizePatch(raw, { local: local2 = false, allowBlob = false } = {}) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const out = {};
+    for (const field of ["title", "artist", "subtitle"]) {
+      if (typeof raw[field] === "string") {
+        const text = cleanText(raw[field]);
+        if (text.length > 0 && text.length <= LIMITS.text) out[field] = text;
+      }
+    }
+    const coverList = Array.isArray(raw.covers) ? raw.covers : typeof raw.cover === "string" ? [raw.cover] : null;
+    if (coverList) {
+      const covers = coverList.slice(0, LIMITS.covers).map((c) => safeUrl(c)).filter(Boolean);
+      if (covers.length) out.covers = covers;
+    }
+    if (raw.url !== void 0) {
+      const url = safeUrl(raw.url, { allowBlob });
+      if (url) out.url = url;
+    }
+    if (Number.isInteger(raw.durationSec) && raw.durationSec > 0 && raw.durationSec <= LIMITS.maxDuration) out.durationSec = raw.durationSec;
+    if (local2 && raw.ignoreRemote === true) out.ignoreRemote = true;
+    return Object.keys(out).length ? out : null;
+  }
+
+  // src/core/covers.js
+  var PROXY_COVER_HOSTS = /* @__PURE__ */ new Set(["avatars.yandex.net", "music-avatars.music.yandex.net"]);
+  function isProxyCoverUrl(url) {
+    if (typeof url !== "string" || !url || url.length > 2048) return false;
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "https:" || u.username || u.password) return false;
+      const host = u.hostname.toLowerCase();
+      if (PROXY_COVER_HOSTS.has(host)) return true;
+      if (host === "raw.githubusercontent.com" && u.pathname.includes("/covers/")) return true;
+      return false;
+    } catch {
+      return false;
+    }
   }
 
   // src/core/store.js
@@ -129,59 +198,6 @@
     };
     target.addEventListener(name, handler);
     return () => target.removeEventListener(name, handler);
-  }
-
-  // src/core/ids.js
-  var KEY_RE = /^-?\d{1,20}_\d{1,20}$/;
-  function isTrackKey(value) {
-    return typeof value === "string" && KEY_RE.test(value);
-  }
-  var REF_RE = /(-?\d{1,20})_(\d{1,20})/;
-  function parseTrackRef(input) {
-    if (typeof input !== "string") return null;
-    const m = REF_RE.exec(input.trim());
-    return m ? `${m[1]}_${m[2]}` : null;
-  }
-
-  // src/core/audio-item.js
-  var DEFAULT_INDEX = Object.freeze({ id: 0, owner: 1, url: 2, title: 3, artist: 4, duration: 5, covers: 14, subtitle: 16 });
-
-  // src/core/list.js
-  var LIMITS = Object.freeze({ maxEntries: 2e5, text: 512, url: 2048, covers: 8, maxDuration: 86400 });
-  function safeUrl(value, { allowBlob = false } = {}) {
-    if (typeof value !== "string" || value.length > LIMITS.url) return null;
-    let u;
-    try {
-      u = new URL(value);
-    } catch {
-      return null;
-    }
-    if (u.username || u.password) return null;
-    if (u.protocol === "https:") return u.href;
-    if (allowBlob && u.protocol === "blob:") return u.href;
-    return null;
-  }
-  function sanitizePatch(raw, { local: local2 = false, allowBlob = false } = {}) {
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
-    const out = {};
-    for (const field of ["title", "artist", "subtitle"]) {
-      if (typeof raw[field] === "string") {
-        const text = cleanText(raw[field]);
-        if (text.length > 0 && text.length <= LIMITS.text) out[field] = text;
-      }
-    }
-    const coverList = Array.isArray(raw.covers) ? raw.covers : typeof raw.cover === "string" ? [raw.cover] : null;
-    if (coverList) {
-      const covers = coverList.slice(0, LIMITS.covers).map((c) => safeUrl(c)).filter(Boolean);
-      if (covers.length) out.covers = covers;
-    }
-    if (raw.url !== void 0) {
-      const url = safeUrl(raw.url, { allowBlob });
-      if (url) out.url = url;
-    }
-    if (Number.isInteger(raw.durationSec) && raw.durationSec > 0 && raw.durationSec <= LIMITS.maxDuration) out.durationSec = raw.durationSec;
-    if (local2 && raw.ignoreRemote === true) out.ignoreRemote = true;
-    return Object.keys(out).length ? out : null;
   }
 
   // src/core/settings.js
@@ -951,6 +967,17 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
       chrome.runtime.sendMessage({ type: "fck:lyrics", url, title, artist, duration }).then(
         (answer) => reply(answer),
         () => reply({ lines: null, source: "", trace: "worker-err" })
+      );
+    } else if (message.t === "cover") {
+      const id = message.id;
+      const url = typeof message.url === "string" ? message.url : "";
+      if (!isProxyCoverUrl(url)) {
+        emit(document, EVT_TO_PAGE, { t: "cover", id, url: "", dataUrl: "" });
+        return;
+      }
+      chrome.runtime.sendMessage({ type: "fck:cover", url }).then(
+        (answer) => emit(document, EVT_TO_PAGE, { t: "cover", id, url, dataUrl: typeof answer?.dataUrl === "string" ? answer.dataUrl : "" }),
+        () => emit(document, EVT_TO_PAGE, { t: "cover", id, url, dataUrl: "" })
       );
     } else if (message.t === "hello") {
       if (ready) pushFull();

@@ -58,14 +58,20 @@ function blocksOf(response) {
     const blocks = [...sections.flatMap(s => (s && Array.isArray(s.blocks) ? s.blocks : [])), ...(response.block ? [response.block] : [])]
     // the heading of a slider is often its own block in front of it
     let heading = ''
+    let headingHasMore = false
     const out = []
     for (const b of blocks) {
         if (!b || typeof b !== 'object') continue
         const own = [b.title, b.layout?.title].find(t => typeof t === 'string' && t) || ''
         if (Array.isArray(b.playlists_ids)) {
-            out.push({ block: b, title: own || heading })
+            const hasMore = Boolean(b.next_from || (Array.isArray(b.actions) && b.actions.length) || headingHasMore)
+            out.push({ block: b, title: own || heading, hasMore })
             heading = ''
-        } else if (own) heading = own
+            headingHasMore = false
+        } else if (own) {
+            heading = own
+            headingHasMore = Array.isArray(b.actions) && b.actions.length > 0
+        }
     }
     // a page that shows one list only (the «view all» page) keeps its name in the section or the breadcrumbs
     for (const s of sections) {
@@ -117,18 +123,23 @@ export function groupArtistReleases(entries, artistName) {
         const key = normTitle(title)
         if (!key) continue
         let group = groups.get(key)
-        if (!group) groups.set(key, (group = { key, title, cover: entry.cover, year: 0, date: '', trackCount: 0, markedSingle: false, single: true, tracks: [] }))
+        if (!group) groups.set(key, (group = { key, title, cover: entry.cover, year: 0, date: '', trackCount: 0, markedSingle: false, single: true, altKeys: [], tracks: [] }))
         if (!group.cover && entry.cover) group.cover = entry.cover
+        if (entry.altAlbum) {
+            const ak = normTitle(entry.altAlbum)
+            if (ak && ak !== group.key && !group.altKeys.includes(ak)) group.altKeys.push(ak)
+        }
         if (group.tracks.some(t => t.norm === entry.norm)) continue
         group.tracks.push(entry)
         if (entry.year && (!group.year || entry.year < group.year)) group.year = entry.year
         if (entry.date && (!group.date || entry.date < group.date)) group.date = entry.date
         if (entry.trackCount > group.trackCount) group.trackCount = entry.trackCount
-        if (entry.single) group.markedSingle = true
+        if (entry.albumType === 'single' || entry.single) group.markedSingle = true
     }
     for (const group of groups.values()) {
-        const isKnownAlbum = group.trackCount >= 5
-        const isKnownEpOrSingle = group.markedSingle || (group.trackCount > 0 && group.trackCount <= 4)
+        const effectiveCount = Math.max(group.trackCount, group.tracks.length)
+        const isKnownAlbum = effectiveCount >= 5
+        const isKnownEpOrSingle = group.markedSingle || (group.trackCount > 0 && effectiveCount <= 4)
         if (!isKnownEpOrSingle && (group.year || group.date) && (isKnownAlbum || group.tracks.length >= 2)) group.single = false
         delete group.markedSingle
     }
@@ -173,14 +184,31 @@ export function insertReleases(root, names, seen, tracks, lists, info = {}) {
 
     // the list's tracks of the artist, one group per album (a track without a known album is its own single)
     const groups = groupArtistReleases(artistEntries, artist.name)
-    const missing = [...groups.values()].filter(g => !hasRelease(seen, g.key))
+    const missing = [...groups.values()].filter(g => !hasRelease(seen, g.key) && !(g.altKeys && g.altKeys.some(k => hasRelease(seen, k))))
     if (!missing.length) return (info.reason = `альбомы артиста «${artist.name}» из списка: ${groups.size}, все уже есть в ВК`), 0
     missing.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || '').localeCompare(a.date || ''))
+
+    const isTruncatedSlider = row => {
+        if (!row || !/slider/i.test(String(row.block.layout?.name || ''))) return false
+        return Boolean(row.hasMore || row.block.playlists_ids.length >= 10)
+    }
+    const minYearFor = row => {
+        if (!isTruncatedSlider(row)) return 0
+        let min = 0
+        for (const p of cardsOf(row)) {
+            if (p.owner_id !== SYNTH_OWNER && p.year > 0 && (!min || p.year < min)) min = p.year
+        }
+        return min
+    }
+    const rowMinYear = new Map()
+    for (const r of [singles, albums]) if (r) rowMinYear.set(r, minYearFor(r))
 
     let count = 0
     for (const group of missing.slice(0, MAX_RELEASES)) {
         const row = group.single ? singles : albums || (!dedicatedSingles ? singles : null)
         if (!row) continue
+        const minYear = rowMinYear.get(row) || 0
+        if (minYear > 0 && (!group.year || group.year < minYear)) continue
         const template = cardsOf(row).find(byArtist)
         const sample = row.block.playlists_ids.find(s => idOf(s) === `${template.owner_id}_${template.id}`) || ''
         const format = sample.split('_').length >= 3 ? 3 : 2

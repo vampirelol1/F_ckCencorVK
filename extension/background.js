@@ -5,6 +5,9 @@
     return typeof value === "string" && KEY_RE.test(value);
   }
 
+  // src/core/audio-item.js
+  var DEFAULT_INDEX = Object.freeze({ id: 0, owner: 1, url: 2, title: 3, artist: 4, duration: 5, covers: 14, subtitle: 16 });
+
   // src/core/text.js
   var CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]/g;
   function cleanText(s) {
@@ -365,14 +368,33 @@
       const rd = typeof c.date === "string" && c.date ? c.date : !yandexMismatch && typeof n?.rd === "string" ? n.rd : "";
       const at = c.albumType || (!yandexMismatch && (n?.at === "single" || n?.at === "compilation") ? n.at : "");
       const tc = c.trackCount > 0 ? c.trackCount : !yandexMismatch && n?.tc > 0 ? n.tc : 0;
-      const came = { ...y > 0 ? { y } : {}, ...rd ? { rd } : {}, ...at ? { at } : {}, ...tc > 0 ? { tc } : {} };
-      for (const t of titles) entries.push({ t, a: artists, d, u: c.titleOnly ? "" : c.url, T, A, ...aa.length ? { aa } : {}, ...cv ? { cv } : {}, ...al ? { al } : {}, ...c.ly ? { ly: c.ly } : {}, ...came });
+      const altAl = !yandexMismatch && typeof n?.al === "string" && n.al && normTitle(n.al) !== normTitle(al) ? n.al.slice(0, 300) : "";
+      const came = { ...y > 0 ? { y } : {}, ...rd ? { rd } : {}, ...at ? { at } : {}, ...tc > 0 ? { tc } : {}, ...altAl ? { aal: altAl } : {} };
+      const cNorm = normTitle(c.title);
+      const nNorm = normTitle(n?.t);
+      for (const t of titles) {
+        const rn = !yandexMismatch && cNorm && t === nNorm && t !== cNorm ? { rn: 1 } : {};
+        entries.push({ t, a: artists, d, u: c.titleOnly ? "" : c.url, T, A, ...aa.length ? { aa } : {}, ...cv ? { cv } : {}, ...al ? { al } : {}, ...c.ly ? { ly: c.ly } : {}, ...came, ...rn });
+      }
     }
     return { entries, unresolved };
   }
 
-  // src/core/audio-item.js
-  var DEFAULT_INDEX = Object.freeze({ id: 0, owner: 1, url: 2, title: 3, artist: 4, duration: 5, covers: 14, subtitle: 16 });
+  // src/core/covers.js
+  var PROXY_COVER_HOSTS = /* @__PURE__ */ new Set(["avatars.yandex.net", "music-avatars.music.yandex.net"]);
+  function isProxyCoverUrl(url) {
+    if (typeof url !== "string" || !url || url.length > 2048) return false;
+    try {
+      const u = new URL(url);
+      if (u.protocol !== "https:" || u.username || u.password) return false;
+      const host = u.hostname.toLowerCase();
+      if (PROXY_COVER_HOSTS.has(host)) return true;
+      if (host === "raw.githubusercontent.com" && u.pathname.includes("/covers/")) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }
 
   // src/core/settings.js
   var DEFAULT_SETTINGS = Object.freeze({
@@ -845,7 +867,7 @@
   var MAX_CACHED = 2500;
   var MISS_TTL_MS = 10 * 60 * 1e3;
   var PROVIDER_TIMEOUT_MS = 4e3;
-  var LRC_RED_CLIENT = "FckCensorVK/0.5.3 (https://github.com/fcensor-data/FkCensorData)";
+  var LRC_RED_CLIENT = "FckCensorVK/0.5.4 (https://github.com/fcensor-data/FkCensorData)";
   var lyricsMisses = /* @__PURE__ */ new Map();
   var isLyricsAddress = (url) => {
     try {
@@ -1712,7 +1734,59 @@
     }
     if (changes.settings || changes.remote_meta || changes.yandex_meta) syncActionIcon();
   });
+  var COVER_MAX_BYTES = 2 * 1024 * 1024;
+  var COVER_CACHE_LIMIT = 300;
+  var COVER_TIMEOUT_MS = 8e3;
+  var coverCache = /* @__PURE__ */ new Map();
+  var coverInflight = /* @__PURE__ */ new Map();
+  function bytesToBase64(bytes) {
+    let binary = "";
+    const chunk = 8192;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+  async function fetchCoverDataUrl(url) {
+    if (!isProxyCoverUrl(url)) return "";
+    if (coverCache.has(url)) {
+      const hit = coverCache.get(url);
+      coverCache.delete(url);
+      coverCache.set(url, hit);
+      return hit;
+    }
+    if (coverInflight.has(url)) return coverInflight.get(url);
+    const job = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), COVER_TIMEOUT_MS);
+      try {
+        const response = await fetch(url, { credentials: "omit", redirect: "follow", signal: controller.signal });
+        if (!response.ok) return "";
+        const rawType = String(response.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        if (!rawType.startsWith("image/")) return "";
+        if (Number(response.headers.get("content-length")) > COVER_MAX_BYTES) return "";
+        const buf = await response.arrayBuffer();
+        if (!buf.byteLength || buf.byteLength > COVER_MAX_BYTES) return "";
+        const dataUrl = `data:${rawType};base64,${bytesToBase64(new Uint8Array(buf))}`;
+        coverCache.delete(url);
+        coverCache.set(url, dataUrl);
+        while (coverCache.size > COVER_CACHE_LIMIT) coverCache.delete(coverCache.keys().next().value);
+        return dataUrl;
+      } catch {
+        return "";
+      } finally {
+        clearTimeout(timer);
+        coverInflight.delete(url);
+      }
+    })();
+    coverInflight.set(url, job);
+    return job;
+  }
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "fck:cover") {
+      fetchCoverDataUrl(message.url).then((dataUrl) => sendResponse({ dataUrl: dataUrl || "" }));
+      return true;
+    }
     if (message?.type === "fck:resolve-names") {
       resolveNames().then(sendResponse);
       return true;
