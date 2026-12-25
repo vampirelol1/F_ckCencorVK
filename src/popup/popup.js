@@ -1,10 +1,17 @@
 import { cleanToken, isListReady, normalizeSettings } from '../core/settings.js'
+import { popupViewState } from '../core/popup-state.js'
 import { safeUrl } from '../core/list.js'
 import { formatReport } from '../core/report.js'
 
 const $ = id => document.getElementById(id)
 
 let settings = normalizeSettings(null)
+let latestRemoteMeta = null
+let latestYandexMeta = {}
+let activeVkTabId = null
+let latestTabStatus = null
+let justUpdated = false
+let updating = false
 
 async function save(patch) {
     settings = normalizeSettings({ ...settings, ...patch, adapter: { ...settings.adapter, ...(patch.adapter || {}) } })
@@ -24,15 +31,78 @@ function ago(ms) {
     return `${Math.round(s / 86400)} дн назад`
 }
 
-function updateBrandIcon(remoteMeta, yandexMeta) {
+function renderView() {
+    const view = popupViewState({
+        settings,
+        remoteMeta: latestRemoteMeta,
+        yandexMeta: latestYandexMeta,
+        tabStatus: latestTabStatus,
+        justUpdated,
+        updating,
+    })
     const icon = $('brandIcon')
-    if (!icon) return
-    icon.src = isListReady({ settings, remoteMeta, yandexMeta }) ? 'icons/ready-48.png' : 'icons/48.png'
+    if (icon) icon.src = view.listReady ? 'icons/ready-48.png' : 'icons/48.png'
+    const state = $('state')
+    if (state) {
+        state.textContent = view.pill.text
+        state.dataset.state = view.pill.state
+    }
+    $('listCard')?.classList.toggle('setup-first', view.needsSetup)
+    const listHeading = $('listHeading')
+    if (listHeading) listHeading.textContent = view.listHeading
+    const updateBtn = $('update')
+    if (updateBtn) {
+        updateBtn.textContent = view.updateButton.text
+        updateBtn.disabled = view.updateButton.disabled
+        updateBtn.classList.toggle('primary', view.updateButton.primary)
+    }
+    $('open')?.classList.toggle('primary', view.openPrimary)
+    const prog = $('updateProgress')
+    const progFill = $('updateProgressFill')
+    if (prog && progFill) {
+        prog.hidden = !view.progress.visible
+        progFill.classList.toggle('indeterminate', view.progress.percent === null)
+        progFill.style.width = view.progress.percent === null ? '' : `${view.progress.percent}%`
+    }
+    const setupNote = $('setupNote')
+    if (setupNote) {
+        setupNote.hidden = !view.setupNote.visible
+        if (view.setupNote.visible) say(setupNote, view.setupNote.text, view.setupNote.kind)
+    }
+    const tabBar = $('tabBar')
+    if (tabBar) {
+        tabBar.hidden = !view.tabBar.visible
+        tabBar.className = view.tabBar.kind ? `tab-bar ${view.tabBar.kind}` : 'tab-bar'
+        $('tabBarText').textContent = view.tabBar.text
+        const reloadBtn = $('reloadTab')
+        reloadBtn.hidden = !view.tabBar.showReload
+        reloadBtn.textContent = view.tabBar.reloadLabel || 'Обновить'
+    }
+}
+
+async function refreshTabStatus() {
+    const id = await activeTabId()
+    try {
+        const reply = await chrome.tabs.sendMessage(id, { type: 'fck:status' })
+        if (reply?.ok) {
+            activeVkTabId = id
+            latestTabStatus = reply
+        } else {
+            activeVkTabId = null
+            latestTabStatus = null
+        }
+    } catch {
+        activeVkTabId = null
+        latestTabStatus = null
+    }
+    renderView()
 }
 
 async function showListStatus() {
     const { remote_meta: meta, yandex_meta: yMeta } = await chrome.storage.local.get(['remote_meta', 'yandex_meta'])
-    updateBrandIcon(meta, yMeta)
+    latestRemoteMeta = meta || null
+    latestYandexMeta = yMeta || {}
+    renderView()
     const el = $('listStatus')
     if (!settings.listUrl) {
         $('namesStatus').textContent = ''
@@ -40,24 +110,32 @@ async function showListStatus() {
         return say(el, 'Список замен не задан. Работают только ваши подмены из редактора.')
     }
     $('update').hidden = false
-    if (!meta || !meta.checkedAt) return say(el, 'Список ещё не загружался. Нажмите кнопку.')
+    if (!meta || !meta.checkedAt) return say(el, 'Нажмите кнопку ниже один раз, чтобы загрузить базу треков и запустить автозамену.')
     const base = `Треков в списке: ${meta.count ?? 0} · проверен ${ago(meta.checkedAt)}`
+    const ready = isListReady({ settings, remoteMeta: latestRemoteMeta, yandexMeta: latestYandexMeta })
     if (meta.error) say(el, `${base}. Ошибка: ${meta.error}. Используется сохранённая копия.`, 'err')
-    else say(el, base, 'ok')
+    else say(el, base, ready ? 'ok' : '')
     await showNames()
 }
 
 async function showNames() {
     const { remote_meta: list, yandex_meta: meta = {} } = await chrome.storage.local.get(['remote_meta', 'yandex_meta'])
-    updateBrandIcon(list, meta)
+    latestRemoteMeta = list || null
+    latestYandexMeta = meta || {}
+    renderView()
     const el = $('namesStatus')
     if (list?.kind !== 'yandex' || !settings.listUrl) return say(el, '')
     const known = meta.matchable ?? 0
-    $('update').disabled = !!meta.running
-    if (meta.running) return say(el, `Получаю названия… ${meta.done ?? 0} из ${meta.todo ?? '?'}`)
+    const total = Number(meta.total ?? list?.count) || 0
+    const ready = isListReady({ settings, remoteMeta: list, yandexMeta: meta })
+    if (meta.running) {
+        const pct = meta.todo > 0 ? ` (${Math.min(100, Math.round(((meta.done ?? 0) / meta.todo) * 100))}%)` : ''
+        return say(el, `Загружаю названия: ${meta.done ?? 0} из ${meta.todo ?? '?'}${pct}…`)
+    }
     $('tokenBox').hidden = !meta.error
     if (meta.error) say(el, `Названия: ${meta.error}`, 'err')
-    else if (known === 0) say(el, 'Названия ещё не загружены: без них трек ВК не опознать. Нажмите кнопку.')
+    else if (known === 0) say(el, 'Названия ещё не загружены: нажмите кнопку ниже, чтобы завершить настройку.')
+    else if (!ready) say(el, `Названия загружены только у ${known} из ${total} треков. Нажмите кнопку ниже, чтобы загрузить остальные и запустить автозамену.`)
     else say(el, `Названия известны у ${known} треков. После обновления перезагрузите вкладку ВК.`, 'ok')
 }
 
@@ -99,15 +177,20 @@ async function init() {
     $('enabled').checked = settings.enabled
     $('markReplaced').checked = settings.markReplaced
     $('yandexToken').value = settings.yandexToken
-    const refreshState = () => {
-        $('state').textContent = settings.enabled ? (settings.lite ? 'упрощённый' : 'включено') : 'выключено'
-        $('state').dataset.on = settings.enabled ? '1' : '0'
-    }
-    refreshState()
+    renderView()
 
     $('enabled').addEventListener('change', async e => {
         await save({ enabled: e.target.checked })
-        refreshState()
+        renderView()
+    })
+    $('reloadTab').addEventListener('click', async () => {
+        if (activeVkTabId == null) return
+        try {
+            await chrome.tabs.reload(activeVkTabId)
+            window.close()
+        } catch {
+            await refreshTabStatus()
+        }
     })
     $('open').addEventListener('click', async () => {
         const id = await activeTabId()
@@ -175,20 +258,29 @@ async function init() {
         } catch {
             /* fall through: the worker reports a precise error if the request cannot be made */
         }
-        $('update').disabled = true
+        updating = true
+        justUpdated = false
+        renderView()
         say($('listStatus'), 'Обновляю список…')
         say(status, '')
-        const list = await chrome.runtime.sendMessage({ type: 'fck:refresh', force: true })
-        if (list && list.ok === false) {
-            $('update').disabled = false
-            return say($('listStatus'), `Не удалось загрузить: ${list.error}. Используется сохранённая копия.`, 'err')
+        try {
+            const list = await chrome.runtime.sendMessage({ type: 'fck:refresh', force: true })
+            if (list && list.ok === false) {
+                return say($('listStatus'), `Не удалось загрузить: ${list.error}. Используется сохранённая копия.`, 'err')
+            }
+            await showListStatus()
+            say(status, 'Загружаю названия…')
+            const result = await chrome.runtime.sendMessage({ type: 'fck:resolve-names' })
+            if (result && result.ok === false) {
+                say(status, `Не вышло: ${result.error}`, 'err')
+            } else {
+                justUpdated = true
+                await Promise.all([showNames(), refreshTabStatus()])
+            }
+        } finally {
+            updating = false
+            renderView()
         }
-        await showListStatus()
-        say(status, 'Получаю названия…')
-        const result = await chrome.runtime.sendMessage({ type: 'fck:resolve-names' })
-        $('update').disabled = false
-        if (result && result.ok === false) say(status, `Не вышло: ${result.error}`, 'err')
-        else await showNames()
     })
 
     $('markReplaced').addEventListener('change', e => save({ markReplaced: e.target.checked }))
@@ -205,7 +297,7 @@ async function init() {
         say(status, token ? `Токен принят (${token.length} символов). Нажмите «Обновить список и названия».` : 'Токен удалён.', 'ok')
     })
 
-    await showSelfUpdate()
+    await Promise.all([showSelfUpdate(), showListStatus(), refreshTabStatus()])
     $('selfCheck').addEventListener('click', async () => {
         $('selfCheck').disabled = true
         say($('selfStatus'), 'Проверяю…')
@@ -227,8 +319,6 @@ async function init() {
         }
         say($('selfStatus'), result?.error || 'Не удалось установить обновление.', 'err')
     })
-
-    await showListStatus()
 }
 
 init()

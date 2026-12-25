@@ -97,8 +97,65 @@
     const s = normalizeSettings(settings2);
     if (!s.listUrl) return true;
     if (!remoteMeta || !remoteMeta.checkedAt) return false;
-    if (remoteMeta.kind === "yandex") return Number(yandexMeta?.matchable) > 0;
+    if (remoteMeta.kind === "yandex") {
+      const total = Number(yandexMeta?.total ?? remoteMeta.count) || 0;
+      const matchable = Number(yandexMeta?.matchable) || 0;
+      if (matchable <= 0) return false;
+      if (total > 0 && matchable * 2 < total) return false;
+      return true;
+    }
     return Number(remoteMeta.count) > 0;
+  }
+
+  // src/core/popup-state.js
+  function popupViewState({ settings: settings2 = null, remoteMeta = null, yandexMeta = null, tabStatus = null, justUpdated: justUpdated2 = false, updating: updating2 = false } = {}) {
+    const enabled = settings2?.enabled !== false;
+    const hasRemoteList = Boolean(settings2?.listUrl);
+    const listReady = isListReady({ settings: settings2, remoteMeta, yandexMeta });
+    const needsSetup = Boolean(hasRemoteList && !listReady);
+    const running = Boolean(yandexMeta?.running || updating2);
+    let pill;
+    if (!enabled) pill = { state: "off", text: "\u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D\u043E" };
+    else if (running) pill = { state: "warn", text: "\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0430\u2026" };
+    else if (needsSetup) pill = { state: "warn", text: "\u043D\u0443\u0436\u043D\u0430 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430" };
+    else if (settings2?.lite) pill = { state: "on", text: "\u0443\u043F\u0440\u043E\u0449\u0451\u043D\u043D\u044B\u0439" };
+    else pill = { state: "on", text: "\u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442" };
+    const listHeading = needsSetup ? "\u041F\u0435\u0440\u0432\u044B\u0439 \u0437\u0430\u043F\u0443\u0441\u043A" : "\u0410\u0432\u0442\u043E\u0437\u0430\u043C\u0435\u043D\u0430 \u043F\u043E \u0441\u043F\u0438\u0441\u043A\u0443";
+    const updateButton = {
+      text: running ? needsSetup ? "\u0417\u0430\u043F\u0443\u0441\u043A\u0430\u044E\u2026" : "\u041E\u0431\u043D\u043E\u0432\u043B\u044F\u044E\u2026" : needsSetup ? "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C (\u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A \u0438 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F)" : "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A \u0438 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F",
+      primary: needsSetup,
+      disabled: running
+    };
+    const done = Number(yandexMeta?.done) || 0;
+    const todo = Number(yandexMeta?.todo) || 0;
+    const progress = {
+      visible: running,
+      percent: running && todo > 0 ? Math.min(100, Math.max(0, Math.round(done / todo * 100))) : null
+    };
+    let setupNote = { visible: false, kind: "", text: "" };
+    if (hasRemoteList) {
+      if (running) setupNote = { visible: true, kind: "warn", text: "\u0414\u043E\u0436\u0434\u0438\u0442\u0435\u0441\u044C \u043E\u043A\u043E\u043D\u0447\u0430\u043D\u0438\u044F \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438, \u0437\u0430\u0442\u0435\u043C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0432\u043A\u043B\u0430\u0434\u043A\u0443 \u0412\u041A (F5)." };
+      else if (needsSetup) setupNote = { visible: true, kind: "", text: "\u041F\u043E\u0441\u043B\u0435 \u043D\u0430\u0436\u0430\u0442\u0438\u044F \u0434\u043E\u0436\u0434\u0438\u0442\u0435\u0441\u044C \u043A\u043E\u043D\u0446\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438 (~15 \u0441\u0435\u043A), \u0437\u0430\u0442\u0435\u043C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0432\u043A\u043B\u0430\u0434\u043A\u0443 \u0412\u041A (F5)." };
+      else if (justUpdated2) setupNote = { visible: true, kind: "ok", text: "\u0413\u043E\u0442\u043E\u0432\u043E! \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0432\u043A\u043B\u0430\u0434\u043A\u0443 \u0412\u041A (F5), \u0447\u0442\u043E\u0431\u044B \u0442\u0440\u0435\u043A\u0438 \u0437\u0430\u0440\u0430\u0431\u043E\u0442\u0430\u043B\u0438." };
+    }
+    let tabBar = { visible: false, kind: "", text: "", showReload: false, reloadLabel: "" };
+    if (enabled && !needsSetup && !running && tabStatus?.ok) {
+      if (justUpdated2) {
+        tabBar = { visible: true, kind: "warn", text: "\u0411\u0430\u0437\u0430 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0430 \u2014 \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u0435 \u0432\u043A\u043B\u0430\u0434\u043A\u0443 \u0412\u041A", showReload: true, reloadLabel: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C" };
+      } else if (!tabStatus.pageReady) {
+        tabBar = { visible: true, kind: "warn", text: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0432\u043A\u043B\u0430\u0434\u043A\u0443 \u0412\u041A, \u0447\u0442\u043E\u0431\u044B \u0437\u0430\u0440\u0430\u0431\u043E\u0442\u0430\u043B\u043E", showReload: true, reloadLabel: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C" };
+      } else {
+        const total = (Number(tabStatus.patched) || 0) + (Number(tabStatus.inserted) || 0);
+        tabBar = {
+          visible: true,
+          kind: "ok",
+          text: total > 0 ? `\u041D\u0430 \u044D\u0442\u043E\u0439 \u0432\u043A\u043B\u0430\u0434\u043A\u0435 \u0412\u041A \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \xB7 \u043F\u043E\u0434\u043C\u0435\u043D: ${total}` : "\u041D\u0430 \u044D\u0442\u043E\u0439 \u0432\u043A\u043B\u0430\u0434\u043A\u0435 \u0412\u041A \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442",
+          showReload: false,
+          reloadLabel: ""
+        };
+      }
+    }
+    return { listReady, needsSetup, running, pill, listHeading, updateButton, openPrimary: !needsSetup, progress, setupNote, tabBar };
   }
 
   // src/core/report.js
@@ -229,6 +286,12 @@
   // src/popup/popup.js
   var $ = (id) => document.getElementById(id);
   var settings = normalizeSettings(null);
+  var latestRemoteMeta = null;
+  var latestYandexMeta = {};
+  var activeVkTabId = null;
+  var latestTabStatus = null;
+  var justUpdated = false;
+  var updating = false;
   async function save(patch) {
     settings = normalizeSettings({ ...settings, ...patch, adapter: { ...settings.adapter, ...patch.adapter || {} } });
     await chrome.storage.local.set({ settings });
@@ -244,14 +307,76 @@
     if (s < 86400) return `${Math.round(s / 3600)} \u0447 \u043D\u0430\u0437\u0430\u0434`;
     return `${Math.round(s / 86400)} \u0434\u043D \u043D\u0430\u0437\u0430\u0434`;
   }
-  function updateBrandIcon(remoteMeta, yandexMeta) {
+  function renderView() {
+    const view = popupViewState({
+      settings,
+      remoteMeta: latestRemoteMeta,
+      yandexMeta: latestYandexMeta,
+      tabStatus: latestTabStatus,
+      justUpdated,
+      updating
+    });
     const icon = $("brandIcon");
-    if (!icon) return;
-    icon.src = isListReady({ settings, remoteMeta, yandexMeta }) ? "icons/ready-48.png" : "icons/48.png";
+    if (icon) icon.src = view.listReady ? "icons/ready-48.png" : "icons/48.png";
+    const state = $("state");
+    if (state) {
+      state.textContent = view.pill.text;
+      state.dataset.state = view.pill.state;
+    }
+    $("listCard")?.classList.toggle("setup-first", view.needsSetup);
+    const listHeading = $("listHeading");
+    if (listHeading) listHeading.textContent = view.listHeading;
+    const updateBtn = $("update");
+    if (updateBtn) {
+      updateBtn.textContent = view.updateButton.text;
+      updateBtn.disabled = view.updateButton.disabled;
+      updateBtn.classList.toggle("primary", view.updateButton.primary);
+    }
+    $("open")?.classList.toggle("primary", view.openPrimary);
+    const prog = $("updateProgress");
+    const progFill = $("updateProgressFill");
+    if (prog && progFill) {
+      prog.hidden = !view.progress.visible;
+      progFill.classList.toggle("indeterminate", view.progress.percent === null);
+      progFill.style.width = view.progress.percent === null ? "" : `${view.progress.percent}%`;
+    }
+    const setupNote = $("setupNote");
+    if (setupNote) {
+      setupNote.hidden = !view.setupNote.visible;
+      if (view.setupNote.visible) say(setupNote, view.setupNote.text, view.setupNote.kind);
+    }
+    const tabBar = $("tabBar");
+    if (tabBar) {
+      tabBar.hidden = !view.tabBar.visible;
+      tabBar.className = view.tabBar.kind ? `tab-bar ${view.tabBar.kind}` : "tab-bar";
+      $("tabBarText").textContent = view.tabBar.text;
+      const reloadBtn = $("reloadTab");
+      reloadBtn.hidden = !view.tabBar.showReload;
+      reloadBtn.textContent = view.tabBar.reloadLabel || "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C";
+    }
+  }
+  async function refreshTabStatus() {
+    const id = await activeTabId();
+    try {
+      const reply = await chrome.tabs.sendMessage(id, { type: "fck:status" });
+      if (reply?.ok) {
+        activeVkTabId = id;
+        latestTabStatus = reply;
+      } else {
+        activeVkTabId = null;
+        latestTabStatus = null;
+      }
+    } catch {
+      activeVkTabId = null;
+      latestTabStatus = null;
+    }
+    renderView();
   }
   async function showListStatus() {
     const { remote_meta: meta, yandex_meta: yMeta } = await chrome.storage.local.get(["remote_meta", "yandex_meta"]);
-    updateBrandIcon(meta, yMeta);
+    latestRemoteMeta = meta || null;
+    latestYandexMeta = yMeta || {};
+    renderView();
     const el = $("listStatus");
     if (!settings.listUrl) {
       $("namesStatus").textContent = "";
@@ -259,23 +384,31 @@
       return say(el, "\u0421\u043F\u0438\u0441\u043E\u043A \u0437\u0430\u043C\u0435\u043D \u043D\u0435 \u0437\u0430\u0434\u0430\u043D. \u0420\u0430\u0431\u043E\u0442\u0430\u044E\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u0430\u0448\u0438 \u043F\u043E\u0434\u043C\u0435\u043D\u044B \u0438\u0437 \u0440\u0435\u0434\u0430\u043A\u0442\u043E\u0440\u0430.");
     }
     $("update").hidden = false;
-    if (!meta || !meta.checkedAt) return say(el, "\u0421\u043F\u0438\u0441\u043E\u043A \u0435\u0449\u0451 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u043B\u0441\u044F. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443.");
+    if (!meta || !meta.checkedAt) return say(el, "\u041D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u043D\u0438\u0436\u0435 \u043E\u0434\u0438\u043D \u0440\u0430\u0437, \u0447\u0442\u043E\u0431\u044B \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0431\u0430\u0437\u0443 \u0442\u0440\u0435\u043A\u043E\u0432 \u0438 \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u0430\u0432\u0442\u043E\u0437\u0430\u043C\u0435\u043D\u0443.");
     const base = `\u0422\u0440\u0435\u043A\u043E\u0432 \u0432 \u0441\u043F\u0438\u0441\u043A\u0435: ${meta.count ?? 0} \xB7 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D ${ago(meta.checkedAt)}`;
+    const ready = isListReady({ settings, remoteMeta: latestRemoteMeta, yandexMeta: latestYandexMeta });
     if (meta.error) say(el, `${base}. \u041E\u0448\u0438\u0431\u043A\u0430: ${meta.error}. \u0418\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0435\u0442\u0441\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u0430\u044F \u043A\u043E\u043F\u0438\u044F.`, "err");
-    else say(el, base, "ok");
+    else say(el, base, ready ? "ok" : "");
     await showNames();
   }
   async function showNames() {
     const { remote_meta: list, yandex_meta: meta = {} } = await chrome.storage.local.get(["remote_meta", "yandex_meta"]);
-    updateBrandIcon(list, meta);
+    latestRemoteMeta = list || null;
+    latestYandexMeta = meta || {};
+    renderView();
     const el = $("namesStatus");
     if (list?.kind !== "yandex" || !settings.listUrl) return say(el, "");
     const known = meta.matchable ?? 0;
-    $("update").disabled = !!meta.running;
-    if (meta.running) return say(el, `\u041F\u043E\u043B\u0443\u0447\u0430\u044E \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F\u2026 ${meta.done ?? 0} \u0438\u0437 ${meta.todo ?? "?"}`);
+    const total = Number(meta.total ?? list?.count) || 0;
+    const ready = isListReady({ settings, remoteMeta: list, yandexMeta: meta });
+    if (meta.running) {
+      const pct = meta.todo > 0 ? ` (${Math.min(100, Math.round((meta.done ?? 0) / meta.todo * 100))}%)` : "";
+      return say(el, `\u0417\u0430\u0433\u0440\u0443\u0436\u0430\u044E \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F: ${meta.done ?? 0} \u0438\u0437 ${meta.todo ?? "?"}${pct}\u2026`);
+    }
     $("tokenBox").hidden = !meta.error;
     if (meta.error) say(el, `\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u044F: ${meta.error}`, "err");
-    else if (known === 0) say(el, "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u044F \u0435\u0449\u0451 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u044B: \u0431\u0435\u0437 \u043D\u0438\u0445 \u0442\u0440\u0435\u043A \u0412\u041A \u043D\u0435 \u043E\u043F\u043E\u0437\u043D\u0430\u0442\u044C. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443.");
+    else if (known === 0) say(el, "\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u044F \u0435\u0449\u0451 \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u044B: \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u043D\u0438\u0436\u0435, \u0447\u0442\u043E\u0431\u044B \u0437\u0430\u0432\u0435\u0440\u0448\u0438\u0442\u044C \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0443.");
+    else if (!ready) say(el, `\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u044F \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u044B \u0442\u043E\u043B\u044C\u043A\u043E \u0443 ${known} \u0438\u0437 ${total} \u0442\u0440\u0435\u043A\u043E\u0432. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u043D\u0438\u0436\u0435, \u0447\u0442\u043E\u0431\u044B \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u0435 \u0438 \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C \u0430\u0432\u0442\u043E\u0437\u0430\u043C\u0435\u043D\u0443.`);
     else say(el, `\u041D\u0430\u0437\u0432\u0430\u043D\u0438\u044F \u0438\u0437\u0432\u0435\u0441\u0442\u043D\u044B \u0443 ${known} \u0442\u0440\u0435\u043A\u043E\u0432. \u041F\u043E\u0441\u043B\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u0435 \u0432\u043A\u043B\u0430\u0434\u043A\u0443 \u0412\u041A.`, "ok");
   }
   async function showSelfUpdate() {
@@ -313,14 +446,19 @@
     $("enabled").checked = settings.enabled;
     $("markReplaced").checked = settings.markReplaced;
     $("yandexToken").value = settings.yandexToken;
-    const refreshState = () => {
-      $("state").textContent = settings.enabled ? settings.lite ? "\u0443\u043F\u0440\u043E\u0449\u0451\u043D\u043D\u044B\u0439" : "\u0432\u043A\u043B\u044E\u0447\u0435\u043D\u043E" : "\u0432\u044B\u043A\u043B\u044E\u0447\u0435\u043D\u043E";
-      $("state").dataset.on = settings.enabled ? "1" : "0";
-    };
-    refreshState();
+    renderView();
     $("enabled").addEventListener("change", async (e) => {
       await save({ enabled: e.target.checked });
-      refreshState();
+      renderView();
+    });
+    $("reloadTab").addEventListener("click", async () => {
+      if (activeVkTabId == null) return;
+      try {
+        await chrome.tabs.reload(activeVkTabId);
+        window.close();
+      } catch {
+        await refreshTabStatus();
+      }
     });
     $("open").addEventListener("click", async () => {
       const id = await activeTabId();
@@ -382,20 +520,29 @@
         }
       } catch {
       }
-      $("update").disabled = true;
+      updating = true;
+      justUpdated = false;
+      renderView();
       say($("listStatus"), "\u041E\u0431\u043D\u043E\u0432\u043B\u044F\u044E \u0441\u043F\u0438\u0441\u043E\u043A\u2026");
       say(status, "");
-      const list = await chrome.runtime.sendMessage({ type: "fck:refresh", force: true });
-      if (list && list.ok === false) {
-        $("update").disabled = false;
-        return say($("listStatus"), `\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C: ${list.error}. \u0418\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0435\u0442\u0441\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u0430\u044F \u043A\u043E\u043F\u0438\u044F.`, "err");
+      try {
+        const list = await chrome.runtime.sendMessage({ type: "fck:refresh", force: true });
+        if (list && list.ok === false) {
+          return say($("listStatus"), `\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C: ${list.error}. \u0418\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u0435\u0442\u0441\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u0430\u044F \u043A\u043E\u043F\u0438\u044F.`, "err");
+        }
+        await showListStatus();
+        say(status, "\u0417\u0430\u0433\u0440\u0443\u0436\u0430\u044E \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F\u2026");
+        const result = await chrome.runtime.sendMessage({ type: "fck:resolve-names" });
+        if (result && result.ok === false) {
+          say(status, `\u041D\u0435 \u0432\u044B\u0448\u043B\u043E: ${result.error}`, "err");
+        } else {
+          justUpdated = true;
+          await Promise.all([showNames(), refreshTabStatus()]);
+        }
+      } finally {
+        updating = false;
+        renderView();
       }
-      await showListStatus();
-      say(status, "\u041F\u043E\u043B\u0443\u0447\u0430\u044E \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F\u2026");
-      const result = await chrome.runtime.sendMessage({ type: "fck:resolve-names" });
-      $("update").disabled = false;
-      if (result && result.ok === false) say(status, `\u041D\u0435 \u0432\u044B\u0448\u043B\u043E: ${result.error}`, "err");
-      else await showNames();
     });
     $("markReplaced").addEventListener("change", (e) => save({ markReplaced: e.target.checked }));
     $("saveToken").addEventListener("click", async () => {
@@ -409,7 +556,7 @@
       await save({ yandexToken: token });
       say(status, token ? `\u0422\u043E\u043A\u0435\u043D \u043F\u0440\u0438\u043D\u044F\u0442 (${token.length} \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432). \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A \u0438 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F\xBB.` : "\u0422\u043E\u043A\u0435\u043D \u0443\u0434\u0430\u043B\u0451\u043D.", "ok");
     });
-    await showSelfUpdate();
+    await Promise.all([showSelfUpdate(), showListStatus(), refreshTabStatus()]);
     $("selfCheck").addEventListener("click", async () => {
       $("selfCheck").disabled = true;
       say($("selfStatus"), "\u041F\u0440\u043E\u0432\u0435\u0440\u044F\u044E\u2026");
@@ -430,7 +577,6 @@
       }
       say($("selfStatus"), result?.error || "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435.", "err");
     });
-    await showListStatus();
   }
   init();
 })();

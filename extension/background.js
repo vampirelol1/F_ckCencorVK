@@ -475,7 +475,13 @@
     const s = normalizeSettings(settings);
     if (!s.listUrl) return true;
     if (!remoteMeta || !remoteMeta.checkedAt) return false;
-    if (remoteMeta.kind === "yandex") return Number(yandexMeta?.matchable) > 0;
+    if (remoteMeta.kind === "yandex") {
+      const total = Number(yandexMeta?.total ?? remoteMeta.count) || 0;
+      const matchable = Number(yandexMeta?.matchable) || 0;
+      if (matchable <= 0) return false;
+      if (total > 0 && matchable * 2 < total) return false;
+      return true;
+    }
     return Number(remoteMeta.count) > 0;
   }
 
@@ -867,7 +873,7 @@
   var MAX_CACHED = 2500;
   var MISS_TTL_MS = 10 * 60 * 1e3;
   var PROVIDER_TIMEOUT_MS = 4e3;
-  var LRC_RED_CLIENT = "FckCensorVK/0.5.4 (https://github.com/fcensor-data/FkCensorData)";
+  var LRC_RED_CLIENT = "FckCensorVK/0.5.5 (https://github.com/fcensor-data/FkCensorData)";
   var lyricsMisses = /* @__PURE__ */ new Map();
   var isLyricsAddress = (url) => {
     try {

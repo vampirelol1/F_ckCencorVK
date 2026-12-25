@@ -14,8 +14,13 @@
       <h1>FckCensor VK</h1>
       <p>подмена треков на vk.ru</p>
     </div>
-    <span id="state" class="pill" data-on="1"></span>
+    <span id="state" class="pill" data-state="on"></span>
   </header>
+
+  <div id="tabBar" class="tab-bar" hidden>
+    <span id="tabBarText"></span>
+    <button id="reloadTab" class="btn-sm" hidden>Обновить</button>
+  </div>
 
   <section class="card">
     <label class="switch">
@@ -30,11 +35,13 @@
     <p class="hint center" id="openHint">Быстрый вызов на vk.ru: <span class="keys"><kbd>Alt</kbd><kbd>Shift</kbd><kbd>F</kbd></span></p>
   </section>
 
-  <section class="card">
-    <h2>Автозамена по списку</h2>
+  <section class="card" id="listCard">
+    <h2 id="listHeading">Автозамена по списку</h2>
     <p class="hint" id="listStatus"></p>
     <p class="hint" id="namesStatus"></p>
     <button id="update" class="primary wide">Обновить список и названия</button>
+    <div id="updateProgress" class="progress" hidden><div id="updateProgressFill" class="progress-fill"></div></div>
+    <p class="hint" id="setupNote" hidden></p>
     <div class="field" id="tokenBox" hidden>
       <label for="yandexToken">OAuth-токен Яндекс Музыки <small>нужен, только если без него названия не загружаются; хранится у вас в браузере и уходит только на api.music.yandex.net</small></label>
       <input type="password" id="yandexToken" autocomplete="off" spellcheck="false">

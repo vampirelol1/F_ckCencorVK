@@ -3669,6 +3669,7 @@
     // which track a lyrics request is about, and the lines of the list for it
   };
   var probe = createProbe({ state });
+  var pageInited = false;
   var lyricWaiters = /* @__PURE__ */ new Map();
   var lyricSeq = 0;
   function loadLyrics(query) {
@@ -3897,6 +3898,7 @@
   document.addEventListener("DOMContentLoaded", patchServerRenderedRows);
   listen(document, EVT_TO_PAGE, (message) => {
     if (message.t === "init") {
+      pageInited = true;
       const cfg = message.cfg || {};
       state.enabled = cfg.enabled !== false;
       state.debug = cfg.debug !== false;
@@ -3910,6 +3912,12 @@
       state.names = Array.isArray(message.names) && message.names.length ? createNameIndex(message.names) : null;
       if (state.verbose) console.log(`[FckCensor VK] init: ${state.patches.size} overrides, ${state.names ? state.names.size : 0} names, enabled=${state.enabled}`);
       patchServerRenderedRows();
+    } else if (message.t === "stats-request") {
+      emit(document, EVT_TO_EXT, {
+        t: "stats",
+        id: message.id,
+        data: { inited: pageInited, enabled: state.enabled, ...engine.stats }
+      });
     } else if (message.t === "report-request") {
       emit(document, EVT_TO_EXT, { t: "report", id: message.id, data: { ...probe.snapshot(), engine: engine.stats } });
     } else if (message.t === "current-track-request") {

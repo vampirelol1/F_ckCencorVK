@@ -26,6 +26,7 @@ const state = {
 }
 
 const probe = createProbe({ state })
+let pageInited = false
 
 // ---- lyrics: the service worker fetches the files of the list, the page only asks (and only for addresses the list itself named) ----
 const lyricWaiters = new Map()
@@ -291,6 +292,7 @@ document.addEventListener('DOMContentLoaded', patchServerRenderedRows)
 
 listen(document, EVT_TO_PAGE, message => {
     if (message.t === 'init') {
+        pageInited = true
         const cfg = message.cfg || {}
         state.enabled = cfg.enabled !== false
         state.debug = cfg.debug !== false
@@ -304,6 +306,12 @@ listen(document, EVT_TO_PAGE, message => {
         state.names = Array.isArray(message.names) && message.names.length ? createNameIndex(message.names) : null
         if (state.verbose) console.log(`[FckCensor VK] init: ${state.patches.size} overrides, ${state.names ? state.names.size : 0} names, enabled=${state.enabled}`)
         patchServerRenderedRows()
+    } else if (message.t === 'stats-request') {
+        emit(document, EVT_TO_EXT, {
+            t: 'stats',
+            id: message.id,
+            data: { inited: pageInited, enabled: state.enabled, ...engine.stats },
+        })
     } else if (message.t === 'report-request') {
         // answer with the diagnostics snapshot (no titles, no ids, no query strings; see probe.js)
         emit(document, EVT_TO_EXT, { t: 'report', id: message.id, data: { ...probe.snapshot(), engine: engine.stats } })

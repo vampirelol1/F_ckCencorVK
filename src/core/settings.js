@@ -93,6 +93,12 @@ export function isListReady({ settings, remoteMeta, yandexMeta } = {}) {
     const s = normalizeSettings(settings)
     if (!s.listUrl) return true
     if (!remoteMeta || !remoteMeta.checkedAt) return false
-    if (remoteMeta.kind === 'yandex') return Number(yandexMeta?.matchable) > 0
+    if (remoteMeta.kind === 'yandex') {
+        const total = Number(yandexMeta?.total ?? remoteMeta.count) || 0
+        const matchable = Number(yandexMeta?.matchable) || 0
+        if (matchable <= 0) return false
+        if (total > 0 && matchable * 2 < total) return false
+        return true
+    }
     return Number(remoteMeta.count) > 0
 }

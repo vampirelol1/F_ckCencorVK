@@ -926,11 +926,32 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
       emit(document, EVT_TO_PAGE, { t: "current-track-request", id });
     });
   }
+  var statsWaiters = /* @__PURE__ */ new Map();
+  function requestPageStats() {
+    return new Promise((resolve) => {
+      const id = String(Math.random()).slice(2);
+      const timer = setTimeout(() => {
+        statsWaiters.delete(id);
+        resolve(null);
+      }, 300);
+      statsWaiters.set(id, (data) => {
+        clearTimeout(timer);
+        resolve(data);
+      });
+      emit(document, EVT_TO_PAGE, { t: "stats-request", id });
+    });
+  }
   listen(document, EVT_TO_EXT, (message) => {
     if (message.t === "report") {
       const waiter = reportWaiters.get(message.id);
       if (waiter) {
         reportWaiters.delete(message.id);
+        waiter(message.data);
+      }
+    } else if (message.t === "stats") {
+      const waiter = statsWaiters.get(message.id);
+      if (waiter) {
+        statsWaiters.delete(message.id);
         waiter(message.data);
       }
     } else if (message.t === "current-track") {
@@ -1026,7 +1047,22 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
       return true;
     }
     if (message?.type === "fck:status") {
-      return sendResponse({ ok: true, ready, local: store.localSize, remote: store.remoteSize, names: nameEntries.length, seen: seen.size });
+      requestPageStats().then((stats) => {
+        sendResponse({
+          ok: true,
+          ready,
+          local: store.localSize,
+          remote: store.remoteSize,
+          names: nameEntries.length,
+          seen: seen.size,
+          pageReady: Boolean(stats?.inited),
+          pageEnabled: stats ? stats.enabled !== false : settings.enabled,
+          found: Number(stats?.found) || 0,
+          patched: Number(stats?.patched) || 0,
+          inserted: Number(stats?.inserted) || 0
+        });
+      });
+      return true;
     }
   });
   boot().catch((error) => console.error("[FckCensor VK] failed to start", error));
