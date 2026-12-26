@@ -567,6 +567,42 @@
       "year": 2020,
       "date": "2020-11-13",
       "cover": "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+    },
+    {
+      "title": "Школа не нужна!",
+      "artists": ["Пошлая Молли"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_11/refs/heads/main/tracks/136404135",
+      "durationSec": 94,
+      "album": "Школа не нужна!",
+      "albumArtists": ["Пошлая Молли"],
+      "year": 2018,
+      "date": "2018-06-01",
+      "albumType": "single",
+      "cover": "https://avatars.yandex.net/get-music-content/14715139/090d8527.a.35528531-1/400x400"
+    },
+    {
+      "title": "Спать с тобой",
+      "artists": ["Пошлая Молли"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_11/refs/heads/main/tracks/145054524",
+      "durationSec": 123,
+      "album": "Спать с тобой",
+      "albumArtists": ["Пошлая Молли"],
+      "year": 2018,
+      "date": "2018-03-01",
+      "albumType": "single",
+      "cover": "https://avatars.yandex.net/get-music-content/20189877/a3bceff5.a.39139290-8/400x400"
+    },
+    {
+      "title": "Запах сирени",
+      "artists": ["Пошлая Молли"],
+      "url": "https://raw.githubusercontent.com/fcensor-data/FkCensorData_11/refs/heads/main/tracks/152396542",
+      "durationSec": 153,
+      "album": "Запах сирени",
+      "albumArtists": ["Пошлая Молли"],
+      "year": 2017,
+      "date": "2017-02-13",
+      "albumType": "single",
+      "cover": "https://avatars.yandex.net/get-music-content/20622967/eb5e5df2.a.42528203-4/400x400"
     }
   ]
 }
