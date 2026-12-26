@@ -11,6 +11,12 @@
     return m ? `${m[1]}_${m[2]}` : null;
   }
 
+  // src/core/mark.js
+  var MARK = " \u21C4";
+  function unmarked(title) {
+    return typeof title === "string" && title.endsWith(MARK) ? title.slice(0, -MARK.length) : title;
+  }
+
   // src/core/audio-item.js
   var DEFAULT_INDEX = Object.freeze({ id: 0, owner: 1, url: 2, title: 3, artist: 4, duration: 5, covers: 14, subtitle: 16 });
 
@@ -69,6 +75,98 @@
     if (Number.isInteger(raw.durationSec) && raw.durationSec > 0 && raw.durationSec <= LIMITS.maxDuration) out.durationSec = raw.durationSec;
     if (local2 && raw.ignoreRemote === true) out.ignoreRemote = true;
     return Object.keys(out).length ? out : null;
+  }
+
+  // src/core/library.js
+  var SAVED_STORAGE_KEY = "saved_tracks";
+  var SAVED_LS_KEY = "fckcensor_vk_saved_v1";
+  var MAX_SAVED_TRACKS = 2e3;
+  var SYNTH_ID_MIN = 9e8;
+  var SYNTH_ID_MAX = 999999999;
+  function isSynthTrackId(id) {
+    const n = Number(id);
+    return Number.isInteger(n) && n >= SYNTH_ID_MIN && n <= SYNTH_ID_MAX;
+  }
+  function sanitizeSavedTrack(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const id = Number(raw.id);
+    if (!isSynthTrackId(id)) return null;
+    const url = safeUrl(raw.url);
+    if (!url) return null;
+    const title = typeof raw.title === "string" ? cleanText(unmarked(raw.title)).slice(0, 300) : "";
+    const artist = typeof raw.artist === "string" ? cleanText(raw.artist).slice(0, 300) : "";
+    if (!title || !artist) return null;
+    const durationNum = Number(raw.duration);
+    const duration = Number.isFinite(durationNum) && durationNum > 0 && durationNum <= 86400 ? Math.round(durationNum) : 0;
+    const cover = typeof raw.cover === "string" ? safeUrl(raw.cover) || "" : "";
+    const album = typeof raw.album === "string" ? cleanText(raw.album).slice(0, 300) : "";
+    const main_artists = Array.isArray(raw.main_artists) ? raw.main_artists.filter((a) => a && typeof a === "object" && typeof a.name === "string" && a.name.trim()).slice(0, 8).map((a) => {
+      const out = { id: String(a.id ?? "").slice(0, 80), name: cleanText(a.name).slice(0, 200) };
+      if (typeof a.domain === "string" && a.domain) out.domain = a.domain.slice(0, 80);
+      return out;
+    }) : [];
+    const addedRaw = Number(raw.addedAt);
+    const addedAt = Number.isFinite(addedRaw) && addedRaw > 0 ? Math.floor(addedRaw) : Date.now();
+    return { id, title, artist, duration, url, cover, album, main_artists, addedAt };
+  }
+  function normalizeSavedStore(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { v: 1, updatedAt: 0, userId: 0, tracks: [] };
+    const list = Array.isArray(raw.tracks) ? raw.tracks : [];
+    const seen2 = /* @__PURE__ */ new Set();
+    const tracks = [];
+    for (const item of list) {
+      if (tracks.length >= MAX_SAVED_TRACKS) break;
+      const clean = sanitizeSavedTrack(item);
+      if (!clean || seen2.has(clean.id)) continue;
+      seen2.add(clean.id);
+      tracks.push(clean);
+    }
+    const upd = Number(raw.updatedAt);
+    const updatedAt = Number.isFinite(upd) && upd > 0 ? Math.floor(upd) : 0;
+    const uid = Number(raw.userId);
+    const userId = Number.isInteger(uid) && uid > 0 ? uid : 0;
+    return { v: 1, updatedAt, userId, tracks };
+  }
+  function reconcileSavedStores(extRaw, lsRaw) {
+    const ext = normalizeSavedStore(extRaw);
+    const ls = normalizeSavedStore(lsRaw);
+    if (ext.updatedAt === 0 && ls.updatedAt === 0) {
+      if (ext.userId && !ls.userId) return { data: ext, writeExt: false, writeLs: true };
+      if (ls.userId && !ext.userId) return { data: ls, writeExt: true, writeLs: false };
+      return { data: ext, writeExt: false, writeLs: false };
+    }
+    if (ext.updatedAt === 0 && ls.updatedAt > 0) {
+      return { data: ls, writeExt: true, writeLs: false };
+    }
+    if (ls.updatedAt === 0 && ext.updatedAt > 0) {
+      return { data: ext, writeExt: false, writeLs: true };
+    }
+    if (ls.updatedAt > ext.updatedAt) {
+      const merged = !ls.userId && ext.userId ? { ...ls, userId: ext.userId } : ls;
+      return { data: merged, writeExt: true, writeLs: merged.userId !== ls.userId };
+    }
+    if (ext.updatedAt > ls.updatedAt) {
+      const merged = !ext.userId && ls.userId ? { ...ext, userId: ls.userId } : ext;
+      return { data: merged, writeExt: merged.userId !== ext.userId, writeLs: true };
+    }
+    if (!ext.userId && ls.userId) return { data: { ...ext, userId: ls.userId }, writeExt: true, writeLs: false };
+    if (!ls.userId && ext.userId) return { data: ext, writeExt: false, writeLs: true };
+    return { data: ext, writeExt: false, writeLs: false };
+  }
+  function applySavedUpdate(currentRaw, incomingRaw) {
+    const cur = normalizeSavedStore(currentRaw);
+    const inc = normalizeSavedStore(incomingRaw);
+    if (inc.updatedAt === 0 && cur.updatedAt > 0) {
+      if (inc.userId > 0 && inc.userId !== cur.userId) {
+        return { data: normalizeSavedStore({ ...cur, userId: inc.userId }), changed: true };
+      }
+      return { data: cur, changed: false };
+    }
+    if (inc.updatedAt >= cur.updatedAt) {
+      const merged = !inc.userId && cur.userId ? normalizeSavedStore({ ...inc, userId: cur.userId }) : inc;
+      return { data: merged, changed: true };
+    }
+    return { data: cur, changed: false };
   }
 
   // src/core/covers.js
@@ -852,13 +950,34 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
   var seen = /* @__PURE__ */ new Map();
   var settings = normalizeSettings(null);
   var nameEntries = [];
+  var savedStore = normalizeSavedStore(null);
   var lyricUrls = null;
   var ready = false;
   var local = null;
   var editor = null;
   var SEEN_LIMIT = 300;
+  function readLocalStorageSaved() {
+    try {
+      const raw = window.localStorage.getItem(SAVED_LS_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+  function writeLocalStorageSaved(data) {
+    try {
+      window.localStorage.setItem(SAVED_LS_KEY, JSON.stringify(data));
+    } catch {
+    }
+  }
   function pushFull() {
-    emit(document, EVT_TO_PAGE, { t: "init", cfg: pageConfig(settings), entries: store.exportForPage({ escapeText: settings.adapter.escapeText }), names: settings.nameMatch ? nameEntries : [] });
+    emit(document, EVT_TO_PAGE, {
+      t: "init",
+      cfg: pageConfig(settings),
+      entries: store.exportForPage({ escapeText: settings.adapter.escapeText }),
+      names: settings.nameMatch ? nameEntries : [],
+      saved: savedStore
+    });
   }
   function pushKeys(keys) {
     if (!ready) return;
@@ -876,10 +995,15 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
     store.setLite(settings.lite);
   }
   async function boot() {
-    const stored = await chrome.storage.local.get(["settings", "remote_entries", "remote_names"]);
+    const stored = await chrome.storage.local.get(["settings", "remote_entries", "remote_names", SAVED_STORAGE_KEY]);
     applySettings(stored.settings);
     store.setRemote(Array.isArray(stored.remote_entries) ? stored.remote_entries : []);
     nameEntries = Array.isArray(stored.remote_names) ? stored.remote_names : [];
+    const reconciled = reconcileSavedStores(stored[SAVED_STORAGE_KEY], readLocalStorageSaved());
+    savedStore = reconciled.data;
+    if (reconciled.writeExt) chrome.storage.local.set({ [SAVED_STORAGE_KEY]: savedStore }).catch(() => {
+    });
+    if (reconciled.writeLs) writeLocalStorageSaved(savedStore);
     try {
       const db = await openLocalDb();
       local = createLocal({ db, store, push: pushKeys });
@@ -1000,6 +1124,14 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
         (answer) => emit(document, EVT_TO_PAGE, { t: "cover", id, url, dataUrl: typeof answer?.dataUrl === "string" ? answer.dataUrl : "" }),
         () => emit(document, EVT_TO_PAGE, { t: "cover", id, url, dataUrl: "" })
       );
+    } else if (message.t === "saved-update") {
+      const res = applySavedUpdate(savedStore, message.data);
+      if (res.changed) {
+        savedStore = res.data;
+        chrome.storage.local.set({ [SAVED_STORAGE_KEY]: savedStore }).catch(() => {
+        });
+        writeLocalStorageSaved(savedStore);
+      }
     } else if (message.t === "hello") {
       if (ready) pushFull();
     } else if (message.t === "seen" && Array.isArray(message.items)) {
@@ -1028,6 +1160,14 @@ li .t { min-width: 0 } li .t div { white-space: nowrap; overflow: hidden; text-o
       nameEntries = Array.isArray(changes.remote_names.newValue) ? changes.remote_names.newValue : [];
       lyricUrls = null;
       full = true;
+    }
+    if (changes[SAVED_STORAGE_KEY]) {
+      const next = normalizeSavedStore(changes[SAVED_STORAGE_KEY].newValue);
+      if (next.updatedAt > savedStore.updatedAt) {
+        savedStore = next;
+        writeLocalStorageSaved(savedStore);
+        emit(document, EVT_TO_PAGE, { t: "saved-sync", saved: savedStore });
+      }
     }
     if (full) pushFull();
   });

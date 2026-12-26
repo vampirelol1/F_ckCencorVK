@@ -78,6 +78,9 @@
   var clearStaged = () => del("staged");
   var getFolder = () => get("folder");
   var putFolder = (handle) => put("folder", handle);
+  var getReportFolder = () => get("report_folder");
+  var putReportFolder = (handle) => put("report_folder", handle);
+  var clearReportFolder = () => del("report_folder");
 
   // src/core/update.js
   function compareVersions(a, b) {
@@ -173,7 +176,66 @@
     }
     say(result.error || "\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0432\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043F\u0430\u043F\u043A\u0443 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044F.", "err");
   }
+  async function initReportFolder() {
+    document.title = "\u041F\u0430\u043F\u043A\u0430 \u0434\u043B\u044F \u043E\u0442\u0447\u0451\u0442\u043E\u0432 \u2014 FckCensor VK";
+    const h1 = document.querySelector("h1");
+    if (h1) h1.textContent = "\u041F\u0430\u043F\u043A\u0430 \u0434\u043B\u044F \u043E\u0442\u0447\u0451\u0442\u043E\u0432";
+    const notesCard = $("notes")?.closest("section");
+    if (notesCard) notesCard.setAttribute("hidden", "");
+    const pickCard = $("pick")?.closest("section");
+    const pickHeading = pickCard?.querySelector("h2");
+    if (pickHeading) pickHeading.textContent = "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0438\u0435 \u043E\u0442\u0447\u0451\u0442\u043E\u0432";
+    $("explain").textContent = "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u043F\u0430\u043F\u043A\u0443 \u043E\u0434\u0438\u043D \u0440\u0430\u0437 \u2014 \u043F\u043E\u0441\u043B\u0435 \u044D\u0442\u043E\u0433\u043E \u043A\u043D\u043E\u043F\u043A\u0430 \xAB\u0421\u043A\u0430\u0447\u0430\u0442\u044C \u043E\u0442\u0447\u0451\u0442 (.txt)\xBB \u0432 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u0438 \u0431\u0443\u0434\u0435\u0442 \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u044C .txt-\u0444\u0430\u0439\u043B\u044B \u043F\u0440\u044F\u043C\u043E \u0442\u0443\u0434\u0430.";
+    $("pick").textContent = "\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u043F\u0430\u043F\u043A\u0443 \u0434\u043B\u044F \u043E\u0442\u0447\u0451\u0442\u043E\u0432";
+    $("grant").textContent = "\u0421\u0431\u0440\u043E\u0441\u0438\u0442\u044C \u043F\u0430\u043F\u043A\u0443 (\u0441\u043A\u0430\u0447\u0438\u0432\u0430\u0442\u044C \u0432 \xAB\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0438\xBB)";
+    const refresh = async () => {
+      const folder = await getReportFolder().catch(() => null);
+      if (folder) {
+        $("versions").textContent = `\u041F\u0430\u043F\u043A\u0430: \xAB${folder.name}\xBB`;
+        await chrome.storage.local.set({ report_folder_name: folder.name });
+        $("grant").hidden = false;
+        const perm = await folder.queryPermission?.({ mode: "readwrite" }).catch(() => "prompt");
+        if (perm === "granted") {
+          say(`\u041E\u0442\u0447\u0451\u0442\u044B \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u044E\u0442\u0441\u044F \u043F\u0440\u044F\u043C\u043E \u0432 \xAB${folder.name}\xBB.`, "ok");
+        } else {
+          say(`\u0411\u0440\u0430\u0443\u0437\u0435\u0440 \u043F\u0440\u043E\u0441\u0438\u0442 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C \u0434\u043E\u0441\u0442\u0443\u043F \u043A \u043F\u0430\u043F\u043A\u0435 \xAB${folder.name}\xBB. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u043F\u0430\u043F\u043A\u0443 \u0434\u043B\u044F \u043E\u0442\u0447\u0451\u0442\u043E\u0432\xBB, \u0447\u0442\u043E\u0431\u044B \u0432\u044B\u0434\u0430\u0442\u044C \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043D\u0438\u0435.`);
+        }
+      } else {
+        $("versions").textContent = "\u041D\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u0430 (\u043E\u0431\u044B\u0447\u043D\u044B\u0435 \xAB\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0438\xBB)";
+        await chrome.storage.local.remove("report_folder_name");
+        $("grant").hidden = true;
+      }
+    };
+    $("pick").addEventListener("click", async () => {
+      let folder;
+      try {
+        folder = await showDirectoryPicker({ id: "fck-reports", mode: "readwrite" });
+      } catch (error) {
+        return say(error && error.name === "AbortError" ? "\u041F\u0430\u043F\u043A\u0430 \u043D\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u0430." : `\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0442\u043A\u0440\u044B\u0442\u044C \u0432\u044B\u0431\u043E\u0440 \u043F\u0430\u043F\u043A\u0438: ${error.message}`, "err");
+      }
+      try {
+        let perm = await folder.queryPermission?.({ mode: "readwrite" });
+        if (perm !== "granted" && typeof folder.requestPermission === "function") {
+          perm = await folder.requestPermission({ mode: "readwrite" });
+        }
+        if (perm && perm !== "granted") return say("\u0411\u0435\u0437 \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043D\u0438\u044F \u043D\u0430 \u0437\u0430\u043F\u0438\u0441\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u044C \u043E\u0442\u0447\u0451\u0442\u044B \u0432 \u044D\u0442\u0443 \u043F\u0430\u043F\u043A\u0443 \u043D\u0435 \u043F\u043E\u043B\u0443\u0447\u0438\u0442\u0441\u044F.", "err");
+      } catch {
+      }
+      await putReportFolder(folder);
+      await chrome.storage.local.set({ report_folder_name: folder.name });
+      await refresh();
+      say(`\u041F\u0430\u043F\u043A\u0430 \xAB${folder.name}\xBB \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0430! \u0422\u0435\u043F\u0435\u0440\u044C \u043E\u0442\u0447\u0451\u0442\u044B \u0431\u0443\u0434\u0443\u0442 \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u044C\u0441\u044F \u043F\u0440\u044F\u043C\u043E \u0442\u0443\u0434\u0430. \u042D\u0442\u0443 \u0432\u043A\u043B\u0430\u0434\u043A\u0443 \u043C\u043E\u0436\u043D\u043E \u0437\u0430\u043A\u0440\u044B\u0442\u044C.`, "ok");
+    });
+    $("grant").addEventListener("click", async () => {
+      await clearReportFolder();
+      await chrome.storage.local.remove("report_folder_name");
+      await refresh();
+      say("\u041F\u0430\u043F\u043A\u0430 \u0441\u0431\u0440\u043E\u0448\u0435\u043D\u0430: \u043E\u0442\u0447\u0451\u0442\u044B \u0441\u043D\u043E\u0432\u0430 \u0431\u0443\u0434\u0443\u0442 \u0441\u043A\u0430\u0447\u0438\u0432\u0430\u0442\u044C\u0441\u044F \u0432 \u043E\u0431\u044B\u0447\u043D\u044B\u0435 \xAB\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0438\xBB.");
+    });
+    await refresh();
+  }
   async function init() {
+    if (new URLSearchParams(location.search).get("mode") === "report-folder") return initReportFolder();
     const { selfupdate_meta: meta = {} } = await chrome.storage.local.get("selfupdate_meta");
     $("versions").textContent = meta.available ? `\u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0430 ${current.version} \u2192 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430 ${meta.latest}` : `\u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0430 ${current.version}`;
     showNotes(meta);

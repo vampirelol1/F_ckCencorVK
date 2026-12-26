@@ -369,3 +369,50 @@ export function compileExtraNames(json, { extVersion = '0.0.0' } = {}) {
     }
     return { candidates, rejected }
 }
+
+/**
+ * Merge remote `list/extra.json` (fetched from GitHub) with the bundled copy shipped in the extension.
+ * Remote entries take priority when present, while bundled entries guarantee local/offline builds immediately
+ * include newly added tracks or metadata (such as release years) before a GitHub push.
+ */
+export function mergeExtraLists(remoteJson, bundledJson) {
+    const remote = remoteJson && typeof remoteJson === 'object' && !Array.isArray(remoteJson) ? remoteJson : null
+    const bundled = bundledJson && typeof bundledJson === 'object' && !Array.isArray(bundledJson) ? bundledJson : null
+    if (!remote) return bundled || { schema: 1, tracks: {}, byName: [] }
+    if (!bundled) return remote
+    const tracks = {
+        ...(bundled.tracks && typeof bundled.tracks === 'object' ? bundled.tracks : {}),
+        ...(remote.tracks && typeof remote.tracks === 'object' ? remote.tracks : {}),
+    }
+    const keyOf = item => {
+        if (!item || typeof item !== 'object') return ''
+        const t = typeof item.title === 'string' ? item.title.normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : ''
+        const aList = Array.isArray(item.artists) ? item.artists : typeof item.artist === 'string' ? [item.artist] : []
+        const a = typeof aList[0] === 'string' ? aList[0].normalize('NFKC').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim() : ''
+        return t && a ? `${t}\u0000${a}` : ''
+    }
+    const remoteByName = Array.isArray(remote.byName) ? remote.byName : []
+    const bundledByName = Array.isArray(bundled.byName) ? bundled.byName : []
+    const bundledMap = new Map()
+    for (const item of bundledByName) {
+        const k = keyOf(item)
+        if (k && !bundledMap.has(k)) bundledMap.set(k, item)
+    }
+    const mergedByName = []
+    const seen = new Set()
+    for (const item of remoteByName) {
+        const k = keyOf(item)
+        if (k) {
+            seen.add(k)
+            const local = bundledMap.get(k)
+            mergedByName.push(local ? { ...local, ...item } : item)
+        } else {
+            mergedByName.push(item)
+        }
+    }
+    for (const item of bundledByName) {
+        const k = keyOf(item)
+        if (!k || !seen.has(k)) mergedByName.push(item)
+    }
+    return { ...bundled, ...remote, schema: 1, tracks, byName: mergedByName }
+}

@@ -2,6 +2,7 @@
 // Pushes the merged table into the page-side script and keeps it up to date incrementally.
 
 import { isProxyCoverUrl } from '../core/covers.js'
+import { SAVED_LS_KEY, SAVED_STORAGE_KEY, applySavedUpdate, normalizeSavedStore, reconcileSavedStores } from '../core/library.js'
 import { SpoofStore } from '../core/store.js'
 import { EVT_TO_EXT, EVT_TO_PAGE, emit, listen } from '../core/protocol.js'
 import { normalizeSettings, pageConfig } from '../core/settings.js'
@@ -14,6 +15,7 @@ const store = new SpoofStore()
 const seen = new Map() // key -> { key, title, artist } newest last
 let settings = normalizeSettings(null)
 let nameEntries = [] // lists keyed by Yandex ids, resolved to names by the service worker
+let savedStore = normalizeSavedStore(null) // saved deleted tracks mirrored across chrome.storage.local + vk.ru localStorage
 let lyricUrls = null // the addresses of lyrics files the list names (the page may only ask for these)
 let ready = false
 let local = null
@@ -21,8 +23,31 @@ let editor = null
 
 const SEEN_LIMIT = 300
 
+function readLocalStorageSaved() {
+    try {
+        const raw = window.localStorage.getItem(SAVED_LS_KEY)
+        return raw ? JSON.parse(raw) : null
+    } catch {
+        return null
+    }
+}
+
+function writeLocalStorageSaved(data) {
+    try {
+        window.localStorage.setItem(SAVED_LS_KEY, JSON.stringify(data))
+    } catch {
+        /* localStorage may be blocked or full; chrome.storage.local still keeps the copy */
+    }
+}
+
 function pushFull() {
-    emit(document, EVT_TO_PAGE, { t: 'init', cfg: pageConfig(settings), entries: store.exportForPage({ escapeText: settings.adapter.escapeText }), names: settings.nameMatch ? nameEntries : [] })
+    emit(document, EVT_TO_PAGE, {
+        t: 'init',
+        cfg: pageConfig(settings),
+        entries: store.exportForPage({ escapeText: settings.adapter.escapeText }),
+        names: settings.nameMatch ? nameEntries : [],
+        saved: savedStore,
+    })
 }
 
 function pushKeys(keys) {
@@ -43,10 +68,14 @@ function applySettings(next) {
 }
 
 async function boot() {
-    const stored = await chrome.storage.local.get(['settings', 'remote_entries', 'remote_names'])
+    const stored = await chrome.storage.local.get(['settings', 'remote_entries', 'remote_names', SAVED_STORAGE_KEY])
     applySettings(stored.settings)
     store.setRemote(Array.isArray(stored.remote_entries) ? stored.remote_entries : [])
     nameEntries = Array.isArray(stored.remote_names) ? stored.remote_names : []
+    const reconciled = reconcileSavedStores(stored[SAVED_STORAGE_KEY], readLocalStorageSaved())
+    savedStore = reconciled.data
+    if (reconciled.writeExt) chrome.storage.local.set({ [SAVED_STORAGE_KEY]: savedStore }).catch(() => {})
+    if (reconciled.writeLs) writeLocalStorageSaved(savedStore)
     try {
         const db = await openLocalDb()
         local = createLocal({ db, store, push: pushKeys })
@@ -175,6 +204,13 @@ listen(document, EVT_TO_EXT, message => {
             answer => emit(document, EVT_TO_PAGE, { t: 'cover', id, url, dataUrl: typeof answer?.dataUrl === 'string' ? answer.dataUrl : '' }),
             () => emit(document, EVT_TO_PAGE, { t: 'cover', id, url, dataUrl: '' }),
         )
+    } else if (message.t === 'saved-update') {
+        const res = applySavedUpdate(savedStore, message.data)
+        if (res.changed) {
+            savedStore = res.data
+            chrome.storage.local.set({ [SAVED_STORAGE_KEY]: savedStore }).catch(() => {})
+            writeLocalStorageSaved(savedStore)
+        }
     } else if (message.t === 'hello') {
         if (ready) pushFull() // otherwise boot() pushes as soon as it is ready
     } else if (message.t === 'seen' && Array.isArray(message.items)) {
@@ -205,6 +241,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
         nameEntries = Array.isArray(changes.remote_names.newValue) ? changes.remote_names.newValue : []
         lyricUrls = null
         full = true
+    }
+    if (changes[SAVED_STORAGE_KEY]) {
+        const next = normalizeSavedStore(changes[SAVED_STORAGE_KEY].newValue)
+        if (next.updatedAt > savedStore.updatedAt) {
+            savedStore = next
+            writeLocalStorageSaved(savedStore)
+            emit(document, EVT_TO_PAGE, { t: 'saved-sync', saved: savedStore })
+        }
     }
     if (full) pushFull()
 })

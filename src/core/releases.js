@@ -106,7 +106,7 @@ function card(template, group, artist, id, accessKey, mark, now) {
         main_artists: artist.ref ? [artist.ref] : [],
         album: { type: group.single ? 'single' : 'main_only', view: template.album?.view || 'default' },
         main_color: '',
-        permissions: { play: true, share: false, edit: false, follow: false, delete: false, boom_download: false, save_as_copy: false },
+        permissions: { play: true, share: true, edit: false, follow: true, delete: false, boom_download: false, save_as_copy: false },
     })
     if (group.year) p.year = group.year
     if (group.cover) p.photo = coverObject(group.cover)
@@ -225,6 +225,10 @@ export function insertReleases(root, names, seen, tracks, lists, info = {}) {
             return track
         })
         const playlist = card(template, group, artist, id, accessKey, info.mark, now)
+        if (info.saved && group.tracks.length && group.tracks.every(e => info.saved.has(synthId(e.url)))) {
+            playlist.is_following = true
+            if (info.saved.userId > 0) playlist.followed = { owner_id: info.saved.userId, playlist_id: id }
+        }
         lists.set(key, { playlist, tracks: items })
         response.playlists.push(playlist)
         byId.set(key, playlist)
@@ -277,16 +281,22 @@ export function releaseAsked(href, params, lists) {
  * The answer to a request about an added release: VK can only say it does not exist, so the whole answer is written here.
  * @returns {object|null} the answer, or null when the request is not one of the known kinds
  */
-export function completeRelease(url, params, lists) {
+export function completeRelease(url, params, lists, saved = null) {
     const hit = releaseAsked(url, params, lists)
     if (!hit) return null
-    const { playlist, tracks } = hit
+    const { playlist } = hit
+    const userId = Number(saved?.userId) || 0
+    const tracks = hit.tracks.map(t => ({ ...t, like: Boolean(saved?.has(t.id)) }))
+    const allSaved = Boolean(saved && hit.tracks.length && hit.tracks.every(t => saved.has(t.id)))
+    const outPlaylist = allSaved
+        ? { ...playlist, is_following: true, ...(userId > 0 ? { followed: { owner_id: userId, playlist_id: playlist.id } } : {}) }
+        : playlist
     const path = String(url).split('?')[0]
     if (/audio\.getPlaylist(?:ById)?$|execute\.getPlaylist$/.test(path)) {
-        if (params?.extra_fields === '0' || params?.extra_fields === 'false') return { response: playlist }
+        if (params?.extra_fields === '0' || params?.extra_fields === 'false') return { response: outPlaylist }
         const duration = tracks.reduce((sum, t) => sum + (Number(t.duration) || 0), 0)
-        const artists = (Array.isArray(playlist.main_artists) ? playlist.main_artists : []).map(a => ({ ...a, is_album_cover: false, photo: Array.isArray(a.photo) ? a.photo : [] }))
-        return { response: { playlist, artists, extra_recommendations_section_id: '', duration } }
+        const artists = (Array.isArray(outPlaylist.main_artists) ? outPlaylist.main_artists : []).map(a => ({ ...a, is_album_cover: false, photo: Array.isArray(a.photo) ? a.photo : [] }))
+        return { response: { playlist: outPlaylist, artists, extra_recommendations_section_id: '', duration } }
     }
     // the list of the tracks of the card: ids only, the player asks for each of them afterwards
     if (/audio\.getIdsBySource$/.test(path)) return { response: { audios: tracks.map(t => ({ audio_id: `${t.owner_id}_${t.id}`, track_code: '' })) } }
@@ -294,8 +304,8 @@ export function completeRelease(url, params, lists) {
     if (/catalog\.(getAudio|getSection|getPlaylist|getAudioPlaylist)$/.test(path)) {
         const ids = tracks.map(t => `${t.owner_id}_${t.id}`)
         const block = { id: 'fckcensor_tracks', data_type: 'music_audios', layout: { name: 'list' }, audios_ids: ids }
-        const section = { id: 'fckcensor', title: playlist.title, blocks: [block] }
-        return { response: { catalog: { default_section: section.id, sections: [section] }, section, audios: tracks, playlists: [playlist] } }
+        const section = { id: 'fckcensor', title: outPlaylist.title, blocks: [block] }
+        return { response: { catalog: { default_section: section.id, sections: [section] }, section, audios: tracks, playlists: [outPlaylist] } }
     }
     return null
 }

@@ -60,8 +60,15 @@
 
   <details class="card" id="diag">
     <summary>Что-то не работает</summary>
-    <p class="hint">Откройте vk.ru, повторите проблему (включите трек, откройте текст или карточку артиста), затем здесь нажмите кнопку. Отчёт без токенов и личных данных.</p>
-    <button id="copyReport" class="wide">Скопировать отчёт</button>
+    <p class="hint">Откройте vk.ru, повторите проблему (включите трек, откройте текст или карточку артиста), затем нажмите кнопку — скачается .txt-файл без токенов и личных данных.</p>
+    <div class="row report-actions">
+      <button id="copyReport" class="wide">Скачать отчёт (.txt)</button>
+      <button id="saveReportAs" class="btn-icon" type="button" title="Выбрать папку для сохранения отчётов" aria-label="Выбрать папку для сохранения отчётов">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+        </svg>
+      </button>
+    </div>
     <p class="hint" id="reportStatus"></p>
     <textarea id="reportText" readonly rows="6" hidden></textarea>
   </details>

@@ -39,12 +39,18 @@ export function itemKey(a, ix = DEFAULT_INDEX) {
     return trackKey(a[ix.owner], a[ix.id])
 }
 
-const HLS_ADDRESS = /\.m3u8(?:[?#]|$)/i
+const HLS_ADDRESS = /\.m3u8(?:[?#"']|$)/i
+const STREAM_JSON = /"(?:audio_streams|fallback_url|streams)"\s*:/i
 
-/** Slots (other than url / title / artist) that hold a playlist address, in any spelling (absolute, protocol-relative, relative). */
+/** Slots (other than url / title / artist) that hold a playlist/stream address, in any spelling (absolute, protocol-relative, relative, or JSON streams). */
 export function playlistSlotIndexes(a, ix = DEFAULT_INDEX) {
     const out = []
-    for (let i = 0; i < a.length; i++) if (i !== ix.url && i !== ix.title && i !== ix.artist && typeof a[i] === 'string' && HLS_ADDRESS.test(a[i])) out.push(i)
+    for (let i = 0; i < a.length; i++) {
+        if (i === ix.url || i === ix.title || i === ix.artist) continue
+        const v = a[i]
+        if (typeof v === 'string' && (HLS_ADDRESS.test(v) || STREAM_JSON.test(v))) out.push(i)
+        else if (v !== null && typeof v === 'object' && Array.isArray(v.audio_streams)) out.push(i)
+    }
     return out
 }
 

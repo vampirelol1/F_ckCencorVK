@@ -101,19 +101,20 @@ function buildSynthPlaylist(group, artistRef, id, mark, now) {
         main_artists: [artistRef],
         album: { type: group.single ? 'single' : 'main_only', view: 'default' },
         main_color: '',
-        permissions: { play: true, share: false, edit: false, follow: false, delete: false, boom_download: false, save_as_copy: false },
+        permissions: { play: true, share: true, edit: false, follow: true, delete: false, boom_download: false, save_as_copy: false },
     }
     if (group.year) pl.year = group.year
     if (group.cover) pl.photo = coverObject(group.cover)
     return pl
 }
 
-function materializeArtist(artist, synthTracks, synthLists, { mark = false, maxReleases = MAX_ARTIST_RELEASES, maxTracks = MAX_ARTIST_TRACKS } = {}) {
+function materializeArtist(artist, synthTracks, synthLists, { mark = false, maxReleases = MAX_ARTIST_RELEASES, maxTracks = MAX_ARTIST_TRACKS, saved = null } = {}) {
     const artistId = synthArtistId(artist.normName)
     const artistRef = buildArtistRef(artist)
     const groups = [...groupArtistReleases(artist.ownTracks, artist.normName).values()]
     groups.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || '').localeCompare(a.date || ''))
     const now = Date.now()
+    const savedUserId = Number(saved?.userId) || 0
     const playlists = []
     const allTracks = []
     const seenTrackNorm = new Set()
@@ -125,13 +126,18 @@ function materializeArtist(artist, synthTracks, synthLists, { mark = false, maxR
             const track = buildTrack(entry, artistRef, now, albumInfo)
             if (mark) track.title = marked(track.title)
             synthTracks.set(synthKey(track.id), track)
+            const outTrack = saved?.has(track.id) ? { ...track, like: true } : track
             if (allTracks.length < maxTracks && !seenTrackNorm.has(entry.norm)) {
                 seenTrackNorm.add(entry.norm)
-                allTracks.push(track)
+                allTracks.push(outTrack)
             }
-            return track
+            return outTrack
         })
         const playlist = buildSynthPlaylist(group, artistRef, plId, mark, now)
+        if (saved && items.length && items.every(t => saved.has(t.id))) {
+            playlist.is_following = true
+            if (savedUserId > 0) playlist.followed = { owner_id: savedUserId, playlist_id: plId }
+        }
         synthLists.set(plKey, { playlist, tracks: items })
         playlists.push(playlist)
     }
@@ -240,12 +246,12 @@ function artistSubpage(url, params) {
     return ''
 }
 
-export function completeArtistPage(url, params, names, synthTracks, synthLists, { mark = false, headerAction = null } = {}) {
+export function completeArtistPage(url, params, names, synthTracks, synthLists, { mark = false, headerAction = null, saved = null } = {}) {
     const id = artistAsked(url, params)
     if (!id || !names || typeof names.allArtists !== 'function') return null
     const artist = findSynthArtist(id, names)
     if (!artist) return null
-    const { artistId, artistRef, tracks, playlists } = materializeArtist(artist, synthTracks, synthLists, { mark })
+    const { artistId, artistRef, tracks, playlists } = materializeArtist(artist, synthTracks, synthLists, { mark, saved })
     const path = String(url || '').split('?')[0]
     if (/audio\.getIdsBySource$/.test(path)) {
         if (params?.source !== 'artist' && !String(params?.entity_id || '').includes(SYNTH_ARTIST_PREFIX)) return null
@@ -544,6 +550,7 @@ export function injectSearchResults(root, names, synthTracks, synthLists, params
             if (seenNorm.has(entry.norm)) continue
             seenNorm.add(entry.norm)
             const track = buildTrack(entry, artistRef, now)
+            if (info.saved?.has(track.id)) track.like = true
             if (mark) track.title = marked(track.title)
             const key = synthKey(track.id)
             synthTracks.set(key, track)
@@ -568,6 +575,7 @@ export function injectSearchResults(root, names, synthTracks, synthLists, params
         mark,
         maxReleases: MAX_SEARCH_RELEASES,
         maxTracks: MAX_ARTIST_TRACKS,
+        saved: info.saved || null,
     })
     if (playlists.length) {
         response.playlists ??= []

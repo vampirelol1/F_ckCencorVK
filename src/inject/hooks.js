@@ -221,7 +221,11 @@ export function installHooks({ win = window, state, engine, probe = null, covers
                     const headers = new Headers(response.headers)
                     headers.delete('content-length')
                     headers.delete('content-encoding')
-                    const copy = new Response(withCovers, { status: response.status, statusText: response.statusText, headers })
+                    const copy = new Response(withCovers, {
+                        status: response.status >= 400 ? 200 : response.status,
+                        statusText: response.status >= 400 ? 'OK' : response.statusText,
+                        headers,
+                    })
                     try {
                         Object.defineProperty(copy, 'url', { value: response.url })
                     } catch {

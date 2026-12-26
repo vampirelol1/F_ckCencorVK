@@ -93,7 +93,13 @@ export function buildTrack(entry, artistRef, now = Date.now(), albumInfo = null)
         audio_streams: [{ type: 'mp3', url: entry.url, fallback_url: entry.url }],
         date: Math.floor(now / 1000),
         has_lyrics: true,
+        like: false,
         track_id: id,
+        ads: { content_id: `${SYNTH_OWNER}_${id}`, duration: String(entry.durationSec > 0 ? entry.durationSec : 0), account_age_type: '3', puid22: '1' },
+        short_videos_allowed: true,
+        stories_allowed: true,
+        release_audio_id: `${SYNTH_OWNER}_${id}`,
+        file_id: '',
         main_artists: artistRef ? [artistRef] : [],
         is_official: true,
         main_color: '',
@@ -169,7 +175,7 @@ export function looksLikeWrongArtist(vkTitles, listEntries) {
 }
 
 /** The list's tracks of an artist that none of `shown` (VK objects) has by title; at most `limit`, as new objects, not yet registered. */
-function missingTracks(names, artist, shown, limit, mark = false) {
+function missingTracks(names, artist, shown, limit, mark = false, saved = null) {
     const present = new Set(shown.map(it => normTitle(it && it.title)))
     const out = []
     const known = names.forArtist(artist.name).filter(entry => isOwnTrack(entry, artist.name))
@@ -178,6 +184,7 @@ function missingTracks(names, artist, shown, limit, mark = false) {
         if (present.has(entry.norm) || present.has(normTitle(entry.title))) continue
         const track = buildTrack(entry, artist.ref)
         if (mark) track.title = marked(track.title)
+        if (saved?.has(track.id)) track.like = true
         if (out.some(t => t.id === track.id)) continue
         present.add(entry.norm) // two files with one title: show one
         out.push(track)
@@ -201,7 +208,7 @@ export function insertIntoArtistList(root, names, registry, request = {}, info =
     const ownEntries = names.forArtist(artist.name).filter(entry => isOwnTrack(entry, artist.name))
     const vkTitles = items.filter(it => it && it.owner_id !== SYNTH_OWNER).map(it => it.title)
     if (looksLikeWrongArtist(vkTitles, ownEntries)) return (info.reason = `чужой тёзка «${artist.name}»`), 0
-    const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT, info.mark === true)
+    const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT, info.mark === true, info.saved)
     if (!tracks.length) return (info.reason = `в списке треков артиста «${artist.name}»: ${known}, все уже есть в ВК`), 0
     for (const t of tracks) {
         items.push(t)
@@ -251,7 +258,7 @@ export function insertIntoCatalog(root, names, registry, request = {}, info = {}
     const playlists = Array.isArray(response.playlists) ? response.playlists : []
     const vkTitles = [...audios, ...playlists].filter(it => it && it.owner_id !== SYNTH_OWNER).map(it => it.title)
     if (looksLikeWrongArtist(vkTitles, ownEntries)) return (info.reason = `чужой тёзка «${artist.name}»`), 0
-    const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG, info.mark === true)
+    const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG, info.mark === true, info.saved)
     if (!tracks.length) return (info.reason = `в списке треков артиста «${artist.name}»: ${known}, все уже есть в ВК`), 0
     for (const t of tracks) {
         if (format === '3') t.access_key = 'fck'

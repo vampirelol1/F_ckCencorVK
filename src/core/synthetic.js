@@ -4,7 +4,8 @@
 // same two methods on their own. To play a track it asks `audio.getById` or `al_audio.php?act=reload_audios`.
 
 import { DEFAULT_INDEX, playlistSlotIndexes } from './audio-item.js'
-import { SYNTH_OWNER, bodyToString, completeGetById, synthKey } from './insert.js'
+import { SYNTH_OWNER, bodyToString, synthKey } from './insert.js'
+import { isSynthTrackId } from './library.js'
 import { completeRelease, releaseAsked } from './releases.js'
 import { artistAsked, completeArtistPage } from './artists.js'
 
@@ -56,34 +57,156 @@ export function flatParams(request) {
     return out
 }
 
-/** Added tracks a request names, anywhere in its parameters. */
-function tracksAsked(params, tracks) {
+/** Added tracks (synthetic `-1999999999_<id>` or saved `<userId>_<id>`) a request names, anywhere in its parameters. */
+function tracksAsked(params, tracks, saved) {
     const wanted = new Map()
     for (const value of Object.values(params || {})) {
-        for (const m of String(value).matchAll(/-1999999999_(\d{9})/g)) {
-            const track = tracks.get(synthKey(Number(m[1])))
-            if (track) wanted.set(track.id, track)
+        const text = String(value)
+        for (const m of text.matchAll(/(-?\d+)_(9\d{8})(?=$|[^\d])/g)) {
+            const owner = Number(m[1])
+            const id = Number(m[2])
+            if (!isSynthTrackId(id)) continue
+            if (owner === SYNTH_OWNER) {
+                const track = tracks.get(synthKey(id)) || saved?.toTrack(id, SYNTH_OWNER)
+                if (track) wanted.set(`${owner}_${id}`, { ...track, like: Boolean(saved?.has(id)) })
+            } else if (saved?.has(id)) {
+                const track = saved.toTrack(id, owner)
+                if (track) wanted.set(`${owner}_${id}`, track)
+            }
         }
     }
     return [...wanted.values()]
 }
 
-const methodOf = url => (String(url).split('?')[0].match(/\/method\/([A-Za-z]+\.[A-Za-z]+)$/) || [])[1] || ''
-
-/** The answer to one API method, or null when it is not about something added (or the method is not known). */
-function answerMethod(method, params, vkAnswer, tracks, lists, names, mark, headerAction) {
-    if (method === 'audio.getById') {
-        if (!tracksAsked(params, tracks).length) return null
-        const done = completeGetById(vkAnswer === undefined ? '' : JSON.stringify(vkAnswer), params, tracks)
-        return done ? JSON.parse(done) : null
+function addTargetFromParams(params) {
+    const direct = Number(params?.audio_id ?? params?.aid)
+    if (isSynthTrackId(direct)) {
+        const owner = Number(params?.owner_id ?? params?.oid) || 0
+        return { id: direct, owner }
     }
-    const release = completeRelease(`/method/${method}`, params, lists)
-    if (release) return release
-    return completeArtistPage(`/method/${method}`, params, names, tracks, lists, { mark, headerAction })
+    const raw = `${params?.audios || ''} ${params?.audio_ids || ''}`
+    for (const m of raw.matchAll(/(-?\d+)_(9\d{8})(?=$|[^\d])/g)) {
+        const id = Number(m[2])
+        if (isSynthTrackId(id)) return { id, owner: Number(m[1]) || 0 }
+    }
+    return { id: 0, owner: 0 }
 }
 
-/** Is this request about an added release, track, or virtual artist at all? */
-const concerns = (params, tracks, lists, url = '') => !!artistAsked(url, params) || !!releaseAsked('', params, lists) || tracksAsked(params, tracks).length > 0
+function deleteTargetFromParams(params) {
+    const direct = Number(params?.audio_id ?? params?.aid)
+    if (isSynthTrackId(direct)) {
+        const owner = Number(params?.owner_id ?? params?.oid) || 0
+        return { id: direct, owner }
+    }
+    for (const m of String(params?.audios || '').matchAll(/(-?\d+)_(9\d{8})(?=$|[^\d])/g)) {
+        const id = Number(m[2])
+        if (isSynthTrackId(id)) return { id, owner: Number(m[1]) || 0 }
+    }
+    return { id: 0, owner: 0 }
+}
+
+function isSavedMutation(method, params, tracks, saved, lists) {
+    if (method === 'audio.add') {
+        const { id, owner: oid } = addTargetFromParams(params)
+        if (params?.group_id && String(params.group_id) !== '0') return false
+        return (oid === SYNTH_OWNER || (saved?.userId > 0 && oid === saved.userId)) && isSynthTrackId(id) && Boolean(tracks.get(synthKey(id)) || saved?.has(id))
+    }
+    if (method === 'audio.delete') {
+        const { id } = deleteTargetFromParams(params)
+        return id > 0 && Boolean(saved?.has(id))
+    }
+    if (method === 'audio.restore') {
+        const id = Number(params?.audio_id ?? params?.aid)
+        return isSynthTrackId(id) && Boolean(saved?.canRestore(id))
+    }
+    if (method === 'audio.followPlaylist' && lists) {
+        const oid = Number(params?.owner_id)
+        const pid = Number(params?.playlist_id ?? params?.id)
+        return oid === SYNTH_OWNER && lists.has(synthKey(pid))
+    }
+    if (method === 'audio.deletePlaylist' && lists) {
+        const pid = Number(params?.playlist_id ?? params?.id)
+        return lists.has(synthKey(pid))
+    }
+    return false
+}
+
+const methodOf = url => (String(url).split('?')[0].match(/\/method\/([A-Za-z]+\.[A-Za-z]+)$/) || [])[1] || ''
+
+/** Answer `audio.getById` for synthetic & saved tracks, preserving the exact requested `owner_id`. */
+function completeGetByIdWithSaved(vkAnswer, wanted) {
+    const body = vkAnswer && typeof vkAnswer === 'object' ? vkAnswer : null
+    const wantedKeys = new Set(wanted.map(t => `${t.owner_id}_${t.id}`))
+    const existing = body && Array.isArray(body.response) ? body.response.filter(x => x && !wantedKeys.has(`${x.owner_id}_${x.id}`)) : []
+    return { response: [...existing, ...wanted] }
+}
+
+/** The answer to one API method, or null when it is not about something added (or the method is not known). */
+function answerMethod(method, params, vkAnswer, tracks, lists, names, mark, headerAction, saved) {
+    if (method === 'audio.add' && isSavedMutation(method, params, tracks, saved)) {
+        const { id, owner } = addTargetFromParams(params)
+        const srcOwner = owner || SYNTH_OWNER
+        const track = tracks.get(synthKey(id)) || saved?.toTrack(id, SYNTH_OWNER)
+        if (!track || !saved) return null
+        const savedRec = saved.add(track)
+        if (!savedRec) return null
+        return {
+            response: {
+                items_count: 1,
+                errors_count: 0,
+                items: [
+                    {
+                        new_audio_id: savedRec.id,
+                        audio_raw_id: `${srcOwner}_${id}`,
+                        new_owner_id: saved.userId || SYNTH_OWNER,
+                    },
+                ],
+                errors: [],
+            },
+        }
+    }
+    if (method === 'audio.delete' && isSavedMutation(method, params, tracks, saved)) {
+        const { id, owner } = deleteTargetFromParams(params)
+        if (!saved?.remove(id)) return null
+        const ownerId = saved.userId > 0 ? saved.userId : owner || SYNTH_OWNER
+        return { response: { audio_ids: [`${ownerId}_${id}`] } }
+    }
+    if (method === 'audio.restore' && isSavedMutation(method, params, tracks, saved)) {
+        const id = Number(params.audio_id ?? params.aid)
+        const owner = Number(params.owner_id) || 0
+        const restored = saved?.restore(id, owner)
+        return restored ? { response: restored } : null
+    }
+    if (method === 'audio.followPlaylist' && isSavedMutation(method, params, tracks, saved, lists)) {
+        const pid = Number(params.playlist_id ?? params.id)
+        const hit = lists.get(synthKey(pid))
+        if (!hit || !saved) return null
+        for (const t of hit.tracks) saved.add(t)
+        return { response: { playlist_id: hit.playlist.id, owner_id: saved.userId || SYNTH_OWNER } }
+    }
+    if (method === 'audio.deletePlaylist' && isSavedMutation(method, params, tracks, saved, lists)) {
+        const pid = Number(params.playlist_id ?? params.id)
+        const hit = lists.get(synthKey(pid))
+        if (!hit || !saved) return null
+        for (const t of hit.tracks) saved.remove(t.id)
+        return { response: 1 }
+    }
+    if (method === 'audio.getById') {
+        const wanted = tracksAsked(params, tracks, saved)
+        if (!wanted.length) return null
+        return completeGetByIdWithSaved(vkAnswer, wanted)
+    }
+    const release = completeRelease(`/method/${method}`, params, lists, saved)
+    if (release) return release
+    return completeArtistPage(`/method/${method}`, params, names, tracks, lists, { mark, headerAction, saved })
+}
+
+/** Is this request about an added release, track, saved track mutation, or virtual artist at all? */
+const concerns = (method, params, tracks, lists, url = '', saved = null) =>
+    isSavedMutation(method, params, tracks, saved, lists) ||
+    !!artistAsked(url, params) ||
+    !!releaseAsked('', params, lists) ||
+    tracksAsked(params, tracks, saved).length > 0
 
 const COVER_URL_RE = /(?:vkuserphoto\.ru|userapi\.com)\/.*\.(?:jpg|jpeg|png|webp)/i
 
@@ -126,6 +249,7 @@ export function positionalTrack(track, template, ix = DEFAULT_INDEX) {
     a[ix.duration] = track.duration
     a[6] = track.album?.id || 0
     if (a.length > 10) a[10] = (typeof a[10] === 'number' ? a[10] : 0) | 1
+    if (a.length > 13) a[13] = '//////'
     a[ix.covers] = cover ? `${cover},${cover}` : ''
     if (a.length > 15 && a[15] && typeof a[15] === 'object') {
         a[15].content_id = ''
@@ -135,13 +259,15 @@ export function positionalTrack(track, template, ix = DEFAULT_INDEX) {
     if (a.length > 17) a[17] = (track.main_artists || []).map(m => ({ id: m.id, name: m.name }))
     if (a.length > 18) a[18] = ''
     if (a.length > 19) a[19] = track.album ? [track.album.owner_id ?? SYNTH_OWNER, track.album.id, track.album.access_key || 'fck'] : ''
+    if (a.length > 20) a[20] = ''
     for (const i of hlsSlots) a[i] = ''
+    if (a.length > 12) a[12] = JSON.stringify({ like: Boolean(track.like) }) // clear any template streams while keeping like flag for player bar
     return a
 }
 
-/** `al_audio.php?act=reload_audios`: VK leaves out the ids it does not know, so the added tracks are put into its list. */
-function completeReload(text, params, tracks, template, ix) {
-    const wanted = tracksAsked(params, tracks)
+/** `al_audio.php?act=reload_audios`: VK leaves out the ids it does not know, so the added/saved tracks are placed in exact requested order. */
+function completeReload(text, params, tracks, template, ix, saved) {
+    const wanted = tracksAsked(params, tracks, saved)
     if (!wanted.length) return null
     const prefix = (text.match(/^\s*<!--/) || [''])[0]
     const json = tryJson(text.slice(prefix.length))
@@ -149,21 +275,42 @@ function completeReload(text, params, tracks, template, ix) {
     if (!Array.isArray(payload) || !Array.isArray(payload[1])) return null
     if (!Array.isArray(payload[1][0])) payload[1][0] = []
     const list = payload[1][0]
-    const present = new Set(list.map(it => (Array.isArray(it) ? `${it[1]}_${it[0]}` : '')))
-    const missing = wanted.filter(t => !present.has(`${SYNTH_OWNER}_${t.id}`))
-    if (!missing.length) return null
-    list.push(...missing.map(t => positionalTrack(t, template, ix)))
+    const byKey = new Map()
+    for (const it of list) {
+        if (Array.isArray(it)) byKey.set(`${it[1]}_${it[0]}`, it)
+    }
+    let added = false
+    for (const t of wanted) {
+        const key = `${t.owner_id}_${t.id}`
+        if (!byKey.has(key)) {
+            byKey.set(key, positionalTrack(t, template, ix))
+            added = true
+        }
+    }
+    if (!added) return null
+    const ordered = []
+    const used = new Set()
+    for (const m of String(params?.audio_ids || '').matchAll(/(-?\d+)_(\d+)/g)) {
+        const key = `${Number(m[1])}_${Number(m[2])}`
+        if (used.has(key) || !byKey.has(key)) continue
+        used.add(key)
+        ordered.push(byKey.get(key))
+    }
+    for (const [key, item] of byKey) {
+        if (!used.has(key)) ordered.push(item)
+    }
+    payload[1][0] = ordered
     return prefix + JSON.stringify(json)
 }
 
 /**
  * @param {string} text VK's answer
  * @param {{params?:object, body?:any}} request
- * @param {{tracks:Map, lists:Map, template?:any[], ix?:object, onAnswer?:(method:string, params:object, answered:boolean)=>void}} about
+ * @param {{tracks:Map, lists:Map, saved?:object, template?:any[], ix?:object, onAnswer?:(method:string, params:object, answered:boolean)=>void}} about
  * @returns {string|null} the answer to give the page instead, or null when nothing applies
  */
-export function completeSynthetic(text, url, request, { tracks, lists, names, mark, headerAction, template, ix, onAnswer }) {
-    if (!request || (!tracks.size && !lists.size && !names)) return null
+export function completeSynthetic(text, url, request, { tracks, lists, names, mark, headerAction, template, ix, onAnswer, saved }) {
+    if (!request || (!tracks.size && !lists.size && !names && !saved?.size)) return null
     if (methodOf(url) === 'batch.call') {
         const requests = batchRequests(request.body)
         if (!requests) return null
@@ -171,14 +318,14 @@ export function completeSynthetic(text, url, request, { tracks, lists, names, ma
         let changed = false
         requests.forEach((one, i) => {
             const params = flatParams(one)
-            if (!concerns(params, tracks, lists)) return
+            if (!concerns(one.method, params, tracks, lists, '', saved)) return
             if (json === undefined) json = tryJson(text) ?? null
             const responses = Array.isArray(json?.responses) ? json.responses : null
             if (!responses) return
             const at = responses.findIndex(r => r && one.id !== undefined && r.id === one.id)
             const slot = responses[at === -1 ? i : at]
             if (!slot || typeof slot !== 'object') return
-            const answer = answerMethod(one.method, params, slot.body, tracks, lists, names, mark, headerAction)
+            const answer = answerMethod(one.method, params, slot.body, tracks, lists, names, mark, headerAction, saved)
             onAnswer?.(one.method, params, !!answer)
             if (!answer) return
             slot.body = answer
@@ -189,13 +336,35 @@ export function completeSynthetic(text, url, request, { tracks, lists, names, ma
     }
     const params = request.params || {}
     if (/act=reload_audios?(&|$)/.test(url) || params.act === 'reload_audios') {
-        const done = completeReload(text, params, tracks, template, ix)
+        const done = completeReload(text, params, tracks, template, ix, saved)
         if (done) onAnswer?.('reload_audios', params, true)
         return done
     }
+    if ((/act=add(&|$)/.test(url) || params.act === 'add') && isSavedMutation('audio.add', params, tracks, saved)) {
+        const { id } = addTargetFromParams(params)
+        const track = tracks.get(synthKey(id)) || saved?.toTrack(id, SYNTH_OWNER)
+        if (track && saved?.add(track)) {
+            onAnswer?.('audio.add', params, true)
+            return JSON.stringify({ payload: [0, [positionalTrack(track, template, ix)]] })
+        }
+    }
+    if ((/act=delete_audio(&|$)/.test(url) || params.act === 'delete_audio') && isSavedMutation('audio.delete', params, tracks, saved)) {
+        const { id } = deleteTargetFromParams(params)
+        if (saved?.remove(id)) {
+            onAnswer?.('audio.delete', params, true)
+            return JSON.stringify({ payload: [0, []] })
+        }
+    }
+    if ((/act=restore_audio(&|$)/.test(url) || params.act === 'restore_audio') && isSavedMutation('audio.restore', params, tracks, saved)) {
+        const id = Number(params.aid ?? params.audio_id)
+        if (saved?.restore(id)) {
+            onAnswer?.('audio.restore', params, true)
+            return JSON.stringify({ payload: [0, []] })
+        }
+    }
     const method = methodOf(url)
-    if (!method || method === 'audio.getLyrics' || !concerns(params, tracks, lists, url)) return null
-    const answer = answerMethod(method, params, tryJson(text), tracks, lists, names, mark, headerAction)
+    if (!method || method === 'audio.getLyrics' || !concerns(method, params, tracks, lists, url, saved)) return null
+    const answer = answerMethod(method, params, tryJson(text), tracks, lists, names, mark, headerAction, saved)
     onAnswer?.(method, params, !!answer)
     return answer ? JSON.stringify(answer) : null
 }

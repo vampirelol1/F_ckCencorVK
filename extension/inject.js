@@ -32,10 +32,16 @@
   function itemKey(a, ix = DEFAULT_INDEX) {
     return trackKey(a[ix.owner], a[ix.id]);
   }
-  var HLS_ADDRESS = /\.m3u8(?:[?#]|$)/i;
+  var HLS_ADDRESS = /\.m3u8(?:[?#"']|$)/i;
+  var STREAM_JSON = /"(?:audio_streams|fallback_url|streams)"\s*:/i;
   function playlistSlotIndexes(a, ix = DEFAULT_INDEX) {
     const out = [];
-    for (let i = 0; i < a.length; i++) if (i !== ix.url && i !== ix.title && i !== ix.artist && typeof a[i] === "string" && HLS_ADDRESS.test(a[i])) out.push(i);
+    for (let i = 0; i < a.length; i++) {
+      if (i === ix.url || i === ix.title || i === ix.artist) continue;
+      const v = a[i];
+      if (typeof v === "string" && (HLS_ADDRESS.test(v) || STREAM_JSON.test(v))) out.push(i);
+      else if (v !== null && typeof v === "object" && Array.isArray(v.audio_streams)) out.push(i);
+    }
     return out;
   }
   function playlistSlots(a, ix = DEFAULT_INDEX) {
@@ -184,9 +190,26 @@
   function encodeAttr(s, quote) {
     return s.replace(/[&<>]/g, (c) => ESC[c]).split(quote).join(quote === '"' ? "&quot;" : "&#39;");
   }
+  var CONTROL = /[\u0000-\u001f\u007f\u2028\u2029]/g;
+  function cleanText(s) {
+    return String(s).replace(CONTROL, "").trim();
+  }
 
   // src/core/list.js
   var LIMITS = Object.freeze({ maxEntries: 2e5, text: 512, url: 2048, covers: 8, maxDuration: 86400 });
+  function safeUrl(value, { allowBlob = false } = {}) {
+    if (typeof value !== "string" || value.length > LIMITS.url) return null;
+    let u;
+    try {
+      u = new URL(value);
+    } catch {
+      return null;
+    }
+    if (u.username || u.password) return null;
+    if (u.protocol === "https:") return u.href;
+    if (allowBlob && u.protocol === "blob:") return u.href;
+    return null;
+  }
 
   // src/core/names.js
   var DURATION_TOLERANCE = 6;
@@ -546,7 +569,6 @@
   // src/core/insert.js
   var SYNTH_OWNER = -1999999999;
   var SYNTH_BASE = 9e8;
-  var SYNTH_RE = /-1999999999_(\d{9})/g;
   var MAX_INSERT = 60;
   var MAX_INSERT_CATALOG = 40;
   var MIN_FULL_LIST = 12;
@@ -612,7 +634,13 @@
       audio_streams: [{ type: "mp3", url: entry.url, fallback_url: entry.url }],
       date: Math.floor(now / 1e3),
       has_lyrics: true,
+      like: false,
       track_id: id,
+      ads: { content_id: `${SYNTH_OWNER}_${id}`, duration: String(entry.durationSec > 0 ? entry.durationSec : 0), account_age_type: "3", puid22: "1" },
+      short_videos_allowed: true,
+      stories_allowed: true,
+      release_audio_id: `${SYNTH_OWNER}_${id}`,
+      file_id: "",
       main_artists: artistRef ? [artistRef] : [],
       is_official: true,
       main_color: "",
@@ -679,7 +707,7 @@
     if (listCyr === 0 && vkCyr >= 0.6) return true;
     return false;
   }
-  function missingTracks(names, artist, shown, limit, mark = false) {
+  function missingTracks(names, artist, shown, limit, mark = false, saved = null) {
     const present = new Set(shown.map((it) => normTitle(it && it.title)));
     const out = [];
     const known = names.forArtist(artist.name).filter((entry) => isOwnTrack(entry, artist.name));
@@ -688,6 +716,7 @@
       if (present.has(entry.norm) || present.has(normTitle(entry.title))) continue;
       const track = buildTrack(entry, artist.ref);
       if (mark) track.title = marked(track.title);
+      if (saved?.has(track.id)) track.like = true;
       if (out.some((t) => t.id === track.id)) continue;
       present.add(entry.norm);
       out.push(track);
@@ -704,7 +733,7 @@
     const ownEntries = names.forArtist(artist.name).filter((entry) => isOwnTrack(entry, artist.name));
     const vkTitles = items.filter((it) => it && it.owner_id !== SYNTH_OWNER).map((it) => it.title);
     if (looksLikeWrongArtist(vkTitles, ownEntries)) return info.reason = `\u0447\u0443\u0436\u043E\u0439 \u0442\u0451\u0437\u043A\u0430 \xAB${artist.name}\xBB`, 0;
-    const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT, info.mark === true);
+    const { tracks, known } = missingTracks(names, artist, items, MAX_INSERT, info.mark === true, info.saved);
     if (!tracks.length) return info.reason = `\u0432 \u0441\u043F\u0438\u0441\u043A\u0435 \u0442\u0440\u0435\u043A\u043E\u0432 \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB: ${known}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
     for (const t of tracks) {
       items.push(t);
@@ -744,7 +773,7 @@
     const playlists = Array.isArray(response.playlists) ? response.playlists : [];
     const vkTitles = [...audios, ...playlists].filter((it) => it && it.owner_id !== SYNTH_OWNER).map((it) => it.title);
     if (looksLikeWrongArtist(vkTitles, ownEntries)) return info.reason = `\u0447\u0443\u0436\u043E\u0439 \u0442\u0451\u0437\u043A\u0430 \xAB${artist.name}\xBB`, 0;
-    const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG, info.mark === true);
+    const { tracks, known } = missingTracks(names, artist, audios, MAX_INSERT_CATALOG, info.mark === true, info.saved);
     if (!tracks.length) return info.reason = `\u0432 \u0441\u043F\u0438\u0441\u043A\u0435 \u0442\u0440\u0435\u043A\u043E\u0432 \u0430\u0440\u0442\u0438\u0441\u0442\u0430 \xAB${artist.name}\xBB: ${known}, \u0432\u0441\u0435 \u0443\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0412\u041A`, 0;
     for (const t of tracks) {
       if (format === "3") t.access_key = "fck";
@@ -754,23 +783,293 @@
     }
     return tracks.length;
   }
-  function completeGetById(text, request, registry) {
-    if (!registry.size) return null;
-    const asked = Object.values(request).join(",");
-    const wanted = [];
-    for (const m of asked.matchAll(SYNTH_RE)) {
-      const track = registry.get(`${SYNTH_OWNER}_${Number(m[1])}`);
-      if (track) wanted.push(track);
+
+  // src/core/library.js
+  var SAVED_LS_KEY = "fckcensor_vk_saved_v1";
+  var MAX_SAVED_TRACKS = 2e3;
+  var SYNTH_ID_MIN = 9e8;
+  var SYNTH_ID_MAX = 999999999;
+  var MY_MUSIC_TITLE = /мои треки|моя музыка|аудиозаписи|my music|my tracks/i;
+  function isSynthTrackId(id) {
+    const n = Number(id);
+    return Number.isInteger(n) && n >= SYNTH_ID_MIN && n <= SYNTH_ID_MAX;
+  }
+  function sanitizeSavedTrack(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const id = Number(raw.id);
+    if (!isSynthTrackId(id)) return null;
+    const url = safeUrl(raw.url);
+    if (!url) return null;
+    const title = typeof raw.title === "string" ? cleanText(unmarked(raw.title)).slice(0, 300) : "";
+    const artist = typeof raw.artist === "string" ? cleanText(raw.artist).slice(0, 300) : "";
+    if (!title || !artist) return null;
+    const durationNum = Number(raw.duration);
+    const duration = Number.isFinite(durationNum) && durationNum > 0 && durationNum <= 86400 ? Math.round(durationNum) : 0;
+    const cover = typeof raw.cover === "string" ? safeUrl(raw.cover) || "" : "";
+    const album = typeof raw.album === "string" ? cleanText(raw.album).slice(0, 300) : "";
+    const main_artists = Array.isArray(raw.main_artists) ? raw.main_artists.filter((a) => a && typeof a === "object" && typeof a.name === "string" && a.name.trim()).slice(0, 8).map((a) => {
+      const out = { id: String(a.id ?? "").slice(0, 80), name: cleanText(a.name).slice(0, 200) };
+      if (typeof a.domain === "string" && a.domain) out.domain = a.domain.slice(0, 80);
+      return out;
+    }) : [];
+    const addedRaw = Number(raw.addedAt);
+    const addedAt = Number.isFinite(addedRaw) && addedRaw > 0 ? Math.floor(addedRaw) : Date.now();
+    return { id, title, artist, duration, url, cover, album, main_artists, addedAt };
+  }
+  function normalizeSavedStore(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { v: 1, updatedAt: 0, userId: 0, tracks: [] };
+    const list = Array.isArray(raw.tracks) ? raw.tracks : [];
+    const seen = /* @__PURE__ */ new Set();
+    const tracks = [];
+    for (const item of list) {
+      if (tracks.length >= MAX_SAVED_TRACKS) break;
+      const clean = sanitizeSavedTrack(item);
+      if (!clean || seen.has(clean.id)) continue;
+      seen.add(clean.id);
+      tracks.push(clean);
     }
-    if (!wanted.length) return null;
-    let body;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = null;
+    const upd = Number(raw.updatedAt);
+    const updatedAt = Number.isFinite(upd) && upd > 0 ? Math.floor(upd) : 0;
+    const uid = Number(raw.userId);
+    const userId = Number.isInteger(uid) && uid > 0 ? uid : 0;
+    return { v: 1, updatedAt, userId, tracks };
+  }
+  function reconcileSavedStores(extRaw, lsRaw) {
+    const ext = normalizeSavedStore(extRaw);
+    const ls = normalizeSavedStore(lsRaw);
+    if (ext.updatedAt === 0 && ls.updatedAt === 0) {
+      if (ext.userId && !ls.userId) return { data: ext, writeExt: false, writeLs: true };
+      if (ls.userId && !ext.userId) return { data: ls, writeExt: true, writeLs: false };
+      return { data: ext, writeExt: false, writeLs: false };
     }
-    const list = body && Array.isArray(body.response) ? body.response.filter((x) => x && !(x.owner_id === SYNTH_OWNER)) : [];
-    return JSON.stringify({ response: [...list, ...wanted] });
+    if (ext.updatedAt === 0 && ls.updatedAt > 0) {
+      return { data: ls, writeExt: true, writeLs: false };
+    }
+    if (ls.updatedAt === 0 && ext.updatedAt > 0) {
+      return { data: ext, writeExt: false, writeLs: true };
+    }
+    if (ls.updatedAt > ext.updatedAt) {
+      const merged = !ls.userId && ext.userId ? { ...ls, userId: ext.userId } : ls;
+      return { data: merged, writeExt: true, writeLs: merged.userId !== ls.userId };
+    }
+    if (ext.updatedAt > ls.updatedAt) {
+      const merged = !ext.userId && ls.userId ? { ...ext, userId: ls.userId } : ext;
+      return { data: merged, writeExt: merged.userId !== ext.userId, writeLs: true };
+    }
+    if (!ext.userId && ls.userId) return { data: { ...ext, userId: ls.userId }, writeExt: true, writeLs: false };
+    if (!ls.userId && ext.userId) return { data: ext, writeExt: false, writeLs: true };
+    return { data: ext, writeExt: false, writeLs: false };
+  }
+  function savedRecordFromTrack(track, now = Date.now()) {
+    if (!track || typeof track !== "object") return null;
+    const cover = typeof track.thumb?.photo_600 === "string" && track.thumb.photo_600 || typeof track.album?.thumb?.photo_600 === "string" && track.album.thumb.photo_600 || "";
+    return sanitizeSavedTrack({
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      duration: track.duration,
+      url: track.url,
+      cover,
+      album: typeof track.album?.title === "string" ? track.album.title : "",
+      main_artists: track.main_artists,
+      addedAt: now
+    });
+  }
+  function buildSavedAudioObject(record, ownerId, { mark = false, accessKey = "", like = true } = {}) {
+    const owner = Number.isInteger(Number(ownerId)) && Number(ownerId) !== 0 ? Number(ownerId) : SYNTH_OWNER;
+    const title = mark ? marked(record.title) : record.title;
+    const albumId = synthId(`saved_album:${record.id}`);
+    const album = {
+      id: albumId,
+      owner_id: owner,
+      title: record.album || record.title,
+      access_key: "fck",
+      main_color: "",
+      ...record.cover ? { thumb: coverObject(record.cover) } : {}
+    };
+    return {
+      artist: record.artist,
+      id: record.id,
+      owner_id: owner,
+      title,
+      duration: record.duration > 0 ? record.duration : 0,
+      access_key: accessKey,
+      is_explicit: false,
+      is_focus_track: false,
+      is_licensed: true,
+      track_code: "",
+      url: record.url,
+      audio_streams: [{ type: "mp3", url: record.url, fallback_url: record.url }],
+      date: Math.floor((record.addedAt || Date.now()) / 1e3),
+      has_lyrics: true,
+      like: Boolean(like),
+      track_id: record.id,
+      ads: { content_id: `${owner}_${record.id}`, duration: String(record.duration || 0), account_age_type: "3", puid22: "1" },
+      short_videos_allowed: true,
+      stories_allowed: true,
+      release_audio_id: `${SYNTH_OWNER}_${record.id}`,
+      file_id: "",
+      main_artists: Array.isArray(record.main_artists) ? record.main_artists : [],
+      is_official: true,
+      main_color: "",
+      permissions: { edit: false },
+      album,
+      ...record.cover ? { thumb: coverObject(record.cover) } : {}
+    };
+  }
+  function ownerFromBlockIds(ids, userId) {
+    const counts = /* @__PURE__ */ new Map();
+    for (const s of ids) {
+      if (typeof s !== "string") continue;
+      const oid = Number(s.split("_")[0]);
+      if (!Number.isInteger(oid) || oid <= 0) continue;
+      if (userId > 0 && oid !== userId) continue;
+      counts.set(oid, (counts.get(oid) || 0) + 1);
+    }
+    let best = 0;
+    let bestCount = 0;
+    for (const [oid, c] of counts) {
+      if (c > bestCount) {
+        best = oid;
+        bestCount = c;
+      }
+    }
+    return best;
+  }
+  function inferOwner(response, params, userId) {
+    if (userId > 0) return userId;
+    const pOwner = Number(params?.owner_id);
+    if (Number.isInteger(pOwner) && pOwner > 0) return pOwner;
+    if (Array.isArray(response.audios)) {
+      const hit = response.audios.find((a) => a && Number(a.owner_id) > 0 && !isSynthTrackId(a.id));
+      if (hit) return Number(hit.owner_id);
+    }
+    if (Array.isArray(response.items)) {
+      const hit = response.items.find((a) => a && Number(a.owner_id) > 0 && !isSynthTrackId(a.id));
+      if (hit) return Number(hit.owner_id);
+    }
+    return 0;
+  }
+  function insertIntoMyMusic(root, savedTracks, { userId = 0, params = {}, mark = false, onTrack, onCover, onOwner } = {}) {
+    if (!root || typeof root !== "object" || !Array.isArray(savedTracks) || !savedTracks.length) return 0;
+    const response = root.response;
+    if (!response || typeof response !== "object") return 0;
+    if (Array.isArray(response.items)) {
+      if (Number(params.offset) > 0) return 0;
+      if (params.playlist_id && Number(params.playlist_id) !== -1) return 0;
+      const pOwner = Number(params.owner_id) || 0;
+      if (userId > 0 && pOwner > 0 && pOwner !== userId) return 0;
+      const owner = inferOwner(response, params, userId);
+      if (owner <= 0) return 0;
+      onOwner?.(owner);
+      const present = new Set(response.items.map((x) => x && Number.isInteger(Number(x.id)) ? Number(x.id) : 0));
+      const toAdd = [];
+      for (const rec of savedTracks) {
+        if (present.has(rec.id)) continue;
+        present.add(rec.id);
+        const obj = buildSavedAudioObject(rec, owner, { mark });
+        toAdd.push(obj);
+        onTrack?.(obj);
+        if (rec.cover) onCover?.(rec.cover);
+      }
+      if (!toAdd.length) return 0;
+      response.items.unshift(...toAdd);
+      if (typeof response.count === "number") response.count += toAdd.length;
+      return toAdd.length;
+    }
+    const sections = [
+      ...Array.isArray(response.catalog?.sections) ? response.catalog.sections : [],
+      ...response.section && typeof response.section === "object" ? [response.section] : []
+    ];
+    if (sections.length && Array.isArray(response.audios)) {
+      if (params.start_from) return 0;
+      const pOwner = Number(params.owner_id) || 0;
+      if (userId > 0 && pOwner > 0 && pOwner !== userId) return 0;
+      const owner = inferOwner(response, params, userId);
+      if (owner <= 0) return 0;
+      onOwner?.(owner);
+      const targetBlocks = [];
+      for (const sec of sections) {
+        const blocks = Array.isArray(sec?.blocks) ? sec.blocks : [];
+        const secTitle = typeof sec?.title === "string" ? sec.title : "";
+        let heading = "";
+        for (const b of blocks) {
+          if (!b || typeof b !== "object") continue;
+          const ownTitle = [b.title, b.layout?.title].find((t) => typeof t === "string" && t) || "";
+          if (!Array.isArray(b.audios_ids)) {
+            if (ownTitle) heading = ownTitle;
+            continue;
+          }
+          const label = ownTitle || heading || secTitle;
+          heading = "";
+          const ids = b.audios_ids;
+          if (ids.length > 0) {
+            const ownedCount = ids.filter((s) => typeof s === "string" && s.startsWith(`${owner}_`)).length;
+            const blockOwner = Number(b.layout?.owner_id) || 0;
+            const matchOwner = blockOwner === 0 || blockOwner === owner;
+            if (matchOwner && ownedCount > 0 && ownedCount * 2 >= ids.length) {
+              targetBlocks.push(b);
+            } else if (matchOwner && ownerFromBlockIds(ids, owner) === owner && MY_MUSIC_TITLE.test(label) && ownedCount > 0) {
+              targetBlocks.push(b);
+            }
+          } else if (Number(b.layout?.owner_id) === owner || MY_MUSIC_TITLE.test(label) && (!b.layout?.owner_id || Number(b.layout.owner_id) === owner)) {
+            targetBlocks.push(b);
+          }
+        }
+      }
+      if (!targetBlocks.length) return 0;
+      const audioById = /* @__PURE__ */ new Map();
+      for (const a of response.audios) {
+        if (a && Number.isInteger(Number(a.id))) audioById.set(Number(a.id), a);
+      }
+      let inserted = 0;
+      for (const b of targetBlocks) {
+        const ids = b.audios_ids;
+        const sample = ids.find((s) => typeof s === "string" && s.startsWith(`${owner}_`));
+        const format = sample && sample.split("_").length >= 3 ? "3" : "2";
+        const presentIds = new Set(
+          ids.map((s) => typeof s === "string" ? Number(s.split("_")[1]) : 0).filter((n) => Number.isInteger(n) && n > 0)
+        );
+        const prependIds = [];
+        for (const rec of savedTracks) {
+          if (presentIds.has(rec.id)) continue;
+          presentIds.add(rec.id);
+          const accessKey = format === "3" ? "fck" : "";
+          if (!audioById.has(rec.id)) {
+            const obj = buildSavedAudioObject(rec, owner, { mark, accessKey });
+            response.audios.unshift(obj);
+            audioById.set(rec.id, obj);
+            onTrack?.(obj);
+            if (rec.cover) onCover?.(rec.cover);
+          }
+          prependIds.push(format === "3" ? `${owner}_${rec.id}_${accessKey}` : `${owner}_${rec.id}`);
+        }
+        if (prependIds.length) {
+          ids.unshift(...prependIds);
+          inserted += prependIds.length;
+        }
+      }
+      return inserted;
+    }
+    if (Array.isArray(response.audios) && userId > 0) {
+      const isUserSource = String(params.entity_id || "").startsWith(`${userId}_`) || response.audios.some((a) => typeof a?.audio_id === "string" && a.audio_id.startsWith(`${userId}_`));
+      if (!isUserSource) return 0;
+      const present = new Set(
+        response.audios.map((a) => typeof a?.audio_id === "string" ? Number(a.audio_id.split("_")[1]) : 0).filter((n) => Number.isInteger(n) && n > 0)
+      );
+      const sample = response.audios.find((a) => typeof a?.audio_id === "string" && a.audio_id.startsWith(`${userId}_`))?.audio_id || "";
+      const format = sample && sample.split("_").length >= 3 ? "3" : "2";
+      const prepend = [];
+      for (const rec of savedTracks) {
+        if (present.has(rec.id)) continue;
+        present.add(rec.id);
+        prepend.push({ audio_id: format === "3" ? `${userId}_${rec.id}_fck` : `${userId}_${rec.id}`, track_code: "" });
+      }
+      if (!prepend.length) return 0;
+      response.audios.unshift(...prepend);
+      return prepend.length;
+    }
+    return 0;
   }
 
   // src/core/releases.js
@@ -857,7 +1156,7 @@
       main_artists: artist.ref ? [artist.ref] : [],
       album: { type: group.single ? "single" : "main_only", view: template.album?.view || "default" },
       main_color: "",
-      permissions: { play: true, share: false, edit: false, follow: false, delete: false, boom_download: false, save_as_copy: false }
+      permissions: { play: true, share: true, edit: false, follow: true, delete: false, boom_download: false, save_as_copy: false }
     });
     if (group.year) p.year = group.year;
     if (group.cover) p.photo = coverObject(group.cover);
@@ -961,6 +1260,10 @@
         return track;
       });
       const playlist = card(template, group, artist, id, accessKey, info.mark, now);
+      if (info.saved && group.tracks.length && group.tracks.every((e) => info.saved.has(synthId(e.url)))) {
+        playlist.is_following = true;
+        if (info.saved.userId > 0) playlist.followed = { owner_id: info.saved.userId, playlist_id: id };
+      }
       lists.set(key, { playlist, tracks: items });
       response.playlists.push(playlist);
       byId.set(key, playlist);
@@ -1000,24 +1303,28 @@
     }
     return null;
   }
-  function completeRelease(url, params, lists) {
+  function completeRelease(url, params, lists, saved = null) {
     const hit = releaseAsked(url, params, lists);
     if (!hit) return null;
-    const { playlist, tracks } = hit;
+    const { playlist } = hit;
+    const userId = Number(saved?.userId) || 0;
+    const tracks = hit.tracks.map((t) => ({ ...t, like: Boolean(saved?.has(t.id)) }));
+    const allSaved = Boolean(saved && hit.tracks.length && hit.tracks.every((t) => saved.has(t.id)));
+    const outPlaylist = allSaved ? { ...playlist, is_following: true, ...userId > 0 ? { followed: { owner_id: userId, playlist_id: playlist.id } } : {} } : playlist;
     const path = String(url).split("?")[0];
     if (/audio\.getPlaylist(?:ById)?$|execute\.getPlaylist$/.test(path)) {
-      if (params?.extra_fields === "0" || params?.extra_fields === "false") return { response: playlist };
+      if (params?.extra_fields === "0" || params?.extra_fields === "false") return { response: outPlaylist };
       const duration = tracks.reduce((sum, t) => sum + (Number(t.duration) || 0), 0);
-      const artists = (Array.isArray(playlist.main_artists) ? playlist.main_artists : []).map((a) => ({ ...a, is_album_cover: false, photo: Array.isArray(a.photo) ? a.photo : [] }));
-      return { response: { playlist, artists, extra_recommendations_section_id: "", duration } };
+      const artists = (Array.isArray(outPlaylist.main_artists) ? outPlaylist.main_artists : []).map((a) => ({ ...a, is_album_cover: false, photo: Array.isArray(a.photo) ? a.photo : [] }));
+      return { response: { playlist: outPlaylist, artists, extra_recommendations_section_id: "", duration } };
     }
     if (/audio\.getIdsBySource$/.test(path)) return { response: { audios: tracks.map((t) => ({ audio_id: `${t.owner_id}_${t.id}`, track_code: "" })) } };
     if (/audio\.get$/.test(path)) return { response: { count: tracks.length, items: tracks } };
     if (/catalog\.(getAudio|getSection|getPlaylist|getAudioPlaylist)$/.test(path)) {
       const ids = tracks.map((t) => `${t.owner_id}_${t.id}`);
       const block = { id: "fckcensor_tracks", data_type: "music_audios", layout: { name: "list" }, audios_ids: ids };
-      const section = { id: "fckcensor", title: playlist.title, blocks: [block] };
-      return { response: { catalog: { default_section: section.id, sections: [section] }, section, audios: tracks, playlists: [playlist] } };
+      const section = { id: "fckcensor", title: outPlaylist.title, blocks: [block] };
+      return { response: { catalog: { default_section: section.id, sections: [section] }, section, audios: tracks, playlists: [outPlaylist] } };
     }
     return null;
   }
@@ -1110,18 +1417,19 @@
       main_artists: [artistRef],
       album: { type: group.single ? "single" : "main_only", view: "default" },
       main_color: "",
-      permissions: { play: true, share: false, edit: false, follow: false, delete: false, boom_download: false, save_as_copy: false }
+      permissions: { play: true, share: true, edit: false, follow: true, delete: false, boom_download: false, save_as_copy: false }
     };
     if (group.year) pl.year = group.year;
     if (group.cover) pl.photo = coverObject(group.cover);
     return pl;
   }
-  function materializeArtist(artist, synthTracks, synthLists, { mark = false, maxReleases = MAX_ARTIST_RELEASES, maxTracks = MAX_ARTIST_TRACKS } = {}) {
+  function materializeArtist(artist, synthTracks, synthLists, { mark = false, maxReleases = MAX_ARTIST_RELEASES, maxTracks = MAX_ARTIST_TRACKS, saved = null } = {}) {
     const artistId = synthArtistId(artist.normName);
     const artistRef = buildArtistRef(artist);
     const groups = [...groupArtistReleases(artist.ownTracks, artist.normName).values()];
     groups.sort((a, b) => (b.year || 0) - (a.year || 0) || (b.date || "").localeCompare(a.date || ""));
     const now = Date.now();
+    const savedUserId = Number(saved?.userId) || 0;
     const playlists = [];
     const allTracks = [];
     const seenTrackNorm = /* @__PURE__ */ new Set();
@@ -1133,13 +1441,18 @@
         const track = buildTrack(entry, artistRef, now, albumInfo);
         if (mark) track.title = marked(track.title);
         synthTracks.set(synthKey(track.id), track);
+        const outTrack = saved?.has(track.id) ? { ...track, like: true } : track;
         if (allTracks.length < maxTracks && !seenTrackNorm.has(entry.norm)) {
           seenTrackNorm.add(entry.norm);
-          allTracks.push(track);
+          allTracks.push(outTrack);
         }
-        return track;
+        return outTrack;
       });
       const playlist = buildSynthPlaylist(group, artistRef, plId, mark, now);
+      if (saved && items.length && items.every((t) => saved.has(t.id))) {
+        playlist.is_following = true;
+        if (savedUserId > 0) playlist.followed = { owner_id: savedUserId, playlist_id: plId };
+      }
       synthLists.set(plKey, { playlist, tracks: items });
       playlists.push(playlist);
     }
@@ -1238,12 +1551,12 @@
     }
     return "";
   }
-  function completeArtistPage(url, params, names, synthTracks, synthLists, { mark = false, headerAction = null } = {}) {
+  function completeArtistPage(url, params, names, synthTracks, synthLists, { mark = false, headerAction = null, saved = null } = {}) {
     const id = artistAsked(url, params);
     if (!id || !names || typeof names.allArtists !== "function") return null;
     const artist = findSynthArtist(id, names);
     if (!artist) return null;
-    const { artistId, artistRef, tracks, playlists } = materializeArtist(artist, synthTracks, synthLists, { mark });
+    const { artistId, artistRef, tracks, playlists } = materializeArtist(artist, synthTracks, synthLists, { mark, saved });
     const path = String(url || "").split("?")[0];
     if (/audio\.getIdsBySource$/.test(path)) {
       if (params?.source !== "artist" && !String(params?.entity_id || "").includes(SYNTH_ARTIST_PREFIX)) return null;
@@ -1533,6 +1846,7 @@
         if (seenNorm.has(entry.norm)) continue;
         seenNorm.add(entry.norm);
         const track = buildTrack(entry, artistRef, now);
+        if (info.saved?.has(track.id)) track.like = true;
         if (mark) track.title = marked(track.title);
         const key = synthKey(track.id);
         synthTracks.set(key, track);
@@ -1556,7 +1870,8 @@
     const { playlists } = materializeArtist(artist, synthTracks, synthLists, {
       mark,
       maxReleases: MAX_SEARCH_RELEASES,
-      maxTracks: MAX_ARTIST_TRACKS
+      maxTracks: MAX_ARTIST_TRACKS,
+      saved: info.saved || null
     });
     if (playlists.length) {
       response.playlists ??= [];
@@ -1625,28 +1940,141 @@
     add(request, "", 0);
     return out;
   }
-  function tracksAsked(params, tracks) {
+  function tracksAsked(params, tracks, saved) {
     const wanted = /* @__PURE__ */ new Map();
     for (const value of Object.values(params || {})) {
-      for (const m of String(value).matchAll(/-1999999999_(\d{9})/g)) {
-        const track = tracks.get(synthKey(Number(m[1])));
-        if (track) wanted.set(track.id, track);
+      const text = String(value);
+      for (const m of text.matchAll(/(-?\d+)_(9\d{8})(?=$|[^\d])/g)) {
+        const owner = Number(m[1]);
+        const id = Number(m[2]);
+        if (!isSynthTrackId(id)) continue;
+        if (owner === SYNTH_OWNER) {
+          const track = tracks.get(synthKey(id)) || saved?.toTrack(id, SYNTH_OWNER);
+          if (track) wanted.set(`${owner}_${id}`, { ...track, like: Boolean(saved?.has(id)) });
+        } else if (saved?.has(id)) {
+          const track = saved.toTrack(id, owner);
+          if (track) wanted.set(`${owner}_${id}`, track);
+        }
       }
     }
     return [...wanted.values()];
   }
-  var methodOf = (url) => (String(url).split("?")[0].match(/\/method\/([A-Za-z]+\.[A-Za-z]+)$/) || [])[1] || "";
-  function answerMethod(method, params, vkAnswer, tracks, lists, names, mark, headerAction) {
-    if (method === "audio.getById") {
-      if (!tracksAsked(params, tracks).length) return null;
-      const done = completeGetById(vkAnswer === void 0 ? "" : JSON.stringify(vkAnswer), params, tracks);
-      return done ? JSON.parse(done) : null;
+  function addTargetFromParams(params) {
+    const direct = Number(params?.audio_id ?? params?.aid);
+    if (isSynthTrackId(direct)) {
+      const owner = Number(params?.owner_id ?? params?.oid) || 0;
+      return { id: direct, owner };
     }
-    const release = completeRelease(`/method/${method}`, params, lists);
-    if (release) return release;
-    return completeArtistPage(`/method/${method}`, params, names, tracks, lists, { mark, headerAction });
+    const raw = `${params?.audios || ""} ${params?.audio_ids || ""}`;
+    for (const m of raw.matchAll(/(-?\d+)_(9\d{8})(?=$|[^\d])/g)) {
+      const id = Number(m[2]);
+      if (isSynthTrackId(id)) return { id, owner: Number(m[1]) || 0 };
+    }
+    return { id: 0, owner: 0 };
   }
-  var concerns = (params, tracks, lists, url = "") => !!artistAsked(url, params) || !!releaseAsked("", params, lists) || tracksAsked(params, tracks).length > 0;
+  function deleteTargetFromParams(params) {
+    const direct = Number(params?.audio_id ?? params?.aid);
+    if (isSynthTrackId(direct)) {
+      const owner = Number(params?.owner_id ?? params?.oid) || 0;
+      return { id: direct, owner };
+    }
+    for (const m of String(params?.audios || "").matchAll(/(-?\d+)_(9\d{8})(?=$|[^\d])/g)) {
+      const id = Number(m[2]);
+      if (isSynthTrackId(id)) return { id, owner: Number(m[1]) || 0 };
+    }
+    return { id: 0, owner: 0 };
+  }
+  function isSavedMutation(method, params, tracks, saved, lists) {
+    if (method === "audio.add") {
+      const { id, owner: oid } = addTargetFromParams(params);
+      if (params?.group_id && String(params.group_id) !== "0") return false;
+      return (oid === SYNTH_OWNER || saved?.userId > 0 && oid === saved.userId) && isSynthTrackId(id) && Boolean(tracks.get(synthKey(id)) || saved?.has(id));
+    }
+    if (method === "audio.delete") {
+      const { id } = deleteTargetFromParams(params);
+      return id > 0 && Boolean(saved?.has(id));
+    }
+    if (method === "audio.restore") {
+      const id = Number(params?.audio_id ?? params?.aid);
+      return isSynthTrackId(id) && Boolean(saved?.canRestore(id));
+    }
+    if (method === "audio.followPlaylist" && lists) {
+      const oid = Number(params?.owner_id);
+      const pid = Number(params?.playlist_id ?? params?.id);
+      return oid === SYNTH_OWNER && lists.has(synthKey(pid));
+    }
+    if (method === "audio.deletePlaylist" && lists) {
+      const pid = Number(params?.playlist_id ?? params?.id);
+      return lists.has(synthKey(pid));
+    }
+    return false;
+  }
+  var methodOf = (url) => (String(url).split("?")[0].match(/\/method\/([A-Za-z]+\.[A-Za-z]+)$/) || [])[1] || "";
+  function completeGetByIdWithSaved(vkAnswer, wanted) {
+    const body = vkAnswer && typeof vkAnswer === "object" ? vkAnswer : null;
+    const wantedKeys = new Set(wanted.map((t) => `${t.owner_id}_${t.id}`));
+    const existing = body && Array.isArray(body.response) ? body.response.filter((x) => x && !wantedKeys.has(`${x.owner_id}_${x.id}`)) : [];
+    return { response: [...existing, ...wanted] };
+  }
+  function answerMethod(method, params, vkAnswer, tracks, lists, names, mark, headerAction, saved) {
+    if (method === "audio.add" && isSavedMutation(method, params, tracks, saved)) {
+      const { id, owner } = addTargetFromParams(params);
+      const srcOwner = owner || SYNTH_OWNER;
+      const track = tracks.get(synthKey(id)) || saved?.toTrack(id, SYNTH_OWNER);
+      if (!track || !saved) return null;
+      const savedRec = saved.add(track);
+      if (!savedRec) return null;
+      return {
+        response: {
+          items_count: 1,
+          errors_count: 0,
+          items: [
+            {
+              new_audio_id: savedRec.id,
+              audio_raw_id: `${srcOwner}_${id}`,
+              new_owner_id: saved.userId || SYNTH_OWNER
+            }
+          ],
+          errors: []
+        }
+      };
+    }
+    if (method === "audio.delete" && isSavedMutation(method, params, tracks, saved)) {
+      const { id, owner } = deleteTargetFromParams(params);
+      if (!saved?.remove(id)) return null;
+      const ownerId = saved.userId > 0 ? saved.userId : owner || SYNTH_OWNER;
+      return { response: { audio_ids: [`${ownerId}_${id}`] } };
+    }
+    if (method === "audio.restore" && isSavedMutation(method, params, tracks, saved)) {
+      const id = Number(params.audio_id ?? params.aid);
+      const owner = Number(params.owner_id) || 0;
+      const restored = saved?.restore(id, owner);
+      return restored ? { response: restored } : null;
+    }
+    if (method === "audio.followPlaylist" && isSavedMutation(method, params, tracks, saved, lists)) {
+      const pid = Number(params.playlist_id ?? params.id);
+      const hit = lists.get(synthKey(pid));
+      if (!hit || !saved) return null;
+      for (const t of hit.tracks) saved.add(t);
+      return { response: { playlist_id: hit.playlist.id, owner_id: saved.userId || SYNTH_OWNER } };
+    }
+    if (method === "audio.deletePlaylist" && isSavedMutation(method, params, tracks, saved, lists)) {
+      const pid = Number(params.playlist_id ?? params.id);
+      const hit = lists.get(synthKey(pid));
+      if (!hit || !saved) return null;
+      for (const t of hit.tracks) saved.remove(t.id);
+      return { response: 1 };
+    }
+    if (method === "audio.getById") {
+      const wanted = tracksAsked(params, tracks, saved);
+      if (!wanted.length) return null;
+      return completeGetByIdWithSaved(vkAnswer, wanted);
+    }
+    const release = completeRelease(`/method/${method}`, params, lists, saved);
+    if (release) return release;
+    return completeArtistPage(`/method/${method}`, params, names, tracks, lists, { mark, headerAction, saved });
+  }
+  var concerns = (method, params, tracks, lists, url = "", saved = null) => isSavedMutation(method, params, tracks, saved, lists) || !!artistAsked(url, params) || !!releaseAsked("", params, lists) || tracksAsked(params, tracks, saved).length > 0;
   var COVER_URL_RE = /(?:vkuserphoto\.ru|userapi\.com)\/.*\.(?:jpg|jpeg|png|webp)/i;
   function replaceCoverUrls(val, cover) {
     if (typeof val === "string") {
@@ -1681,6 +2109,7 @@
     a[ix.duration] = track.duration;
     a[6] = track.album?.id || 0;
     if (a.length > 10) a[10] = (typeof a[10] === "number" ? a[10] : 0) | 1;
+    if (a.length > 13) a[13] = "//////";
     a[ix.covers] = cover ? `${cover},${cover}` : "";
     if (a.length > 15 && a[15] && typeof a[15] === "object") {
       a[15].content_id = "";
@@ -1690,11 +2119,13 @@
     if (a.length > 17) a[17] = (track.main_artists || []).map((m) => ({ id: m.id, name: m.name }));
     if (a.length > 18) a[18] = "";
     if (a.length > 19) a[19] = track.album ? [track.album.owner_id ?? SYNTH_OWNER, track.album.id, track.album.access_key || "fck"] : "";
+    if (a.length > 20) a[20] = "";
     for (const i of hlsSlots) a[i] = "";
+    if (a.length > 12) a[12] = JSON.stringify({ like: Boolean(track.like) });
     return a;
   }
-  function completeReload(text, params, tracks, template, ix) {
-    const wanted = tracksAsked(params, tracks);
+  function completeReload(text, params, tracks, template, ix, saved) {
+    const wanted = tracksAsked(params, tracks, saved);
     if (!wanted.length) return null;
     const prefix = (text.match(/^\s*<!--/) || [""])[0];
     const json = tryJson(text.slice(prefix.length));
@@ -1702,14 +2133,35 @@
     if (!Array.isArray(payload) || !Array.isArray(payload[1])) return null;
     if (!Array.isArray(payload[1][0])) payload[1][0] = [];
     const list = payload[1][0];
-    const present = new Set(list.map((it) => Array.isArray(it) ? `${it[1]}_${it[0]}` : ""));
-    const missing = wanted.filter((t) => !present.has(`${SYNTH_OWNER}_${t.id}`));
-    if (!missing.length) return null;
-    list.push(...missing.map((t) => positionalTrack(t, template, ix)));
+    const byKey = /* @__PURE__ */ new Map();
+    for (const it of list) {
+      if (Array.isArray(it)) byKey.set(`${it[1]}_${it[0]}`, it);
+    }
+    let added = false;
+    for (const t of wanted) {
+      const key = `${t.owner_id}_${t.id}`;
+      if (!byKey.has(key)) {
+        byKey.set(key, positionalTrack(t, template, ix));
+        added = true;
+      }
+    }
+    if (!added) return null;
+    const ordered = [];
+    const used = /* @__PURE__ */ new Set();
+    for (const m of String(params?.audio_ids || "").matchAll(/(-?\d+)_(\d+)/g)) {
+      const key = `${Number(m[1])}_${Number(m[2])}`;
+      if (used.has(key) || !byKey.has(key)) continue;
+      used.add(key);
+      ordered.push(byKey.get(key));
+    }
+    for (const [key, item] of byKey) {
+      if (!used.has(key)) ordered.push(item);
+    }
+    payload[1][0] = ordered;
     return prefix + JSON.stringify(json);
   }
-  function completeSynthetic(text, url, request, { tracks, lists, names, mark, headerAction, template, ix, onAnswer }) {
-    if (!request || !tracks.size && !lists.size && !names) return null;
+  function completeSynthetic(text, url, request, { tracks, lists, names, mark, headerAction, template, ix, onAnswer, saved }) {
+    if (!request || !tracks.size && !lists.size && !names && !saved?.size) return null;
     if (methodOf(url) === "batch.call") {
       const requests = batchRequests(request.body);
       if (!requests) return null;
@@ -1717,14 +2169,14 @@
       let changed = false;
       requests.forEach((one, i) => {
         const params2 = flatParams(one);
-        if (!concerns(params2, tracks, lists)) return;
+        if (!concerns(one.method, params2, tracks, lists, "", saved)) return;
         if (json === void 0) json = tryJson(text) ?? null;
         const responses = Array.isArray(json?.responses) ? json.responses : null;
         if (!responses) return;
         const at = responses.findIndex((r) => r && one.id !== void 0 && r.id === one.id);
         const slot = responses[at === -1 ? i : at];
         if (!slot || typeof slot !== "object") return;
-        const answer2 = answerMethod(one.method, params2, slot.body, tracks, lists, names, mark, headerAction);
+        const answer2 = answerMethod(one.method, params2, slot.body, tracks, lists, names, mark, headerAction, saved);
         onAnswer?.(one.method, params2, !!answer2);
         if (!answer2) return;
         slot.body = answer2;
@@ -1735,13 +2187,35 @@
     }
     const params = request.params || {};
     if (/act=reload_audios?(&|$)/.test(url) || params.act === "reload_audios") {
-      const done = completeReload(text, params, tracks, template, ix);
+      const done = completeReload(text, params, tracks, template, ix, saved);
       if (done) onAnswer?.("reload_audios", params, true);
       return done;
     }
+    if ((/act=add(&|$)/.test(url) || params.act === "add") && isSavedMutation("audio.add", params, tracks, saved)) {
+      const { id } = addTargetFromParams(params);
+      const track = tracks.get(synthKey(id)) || saved?.toTrack(id, SYNTH_OWNER);
+      if (track && saved?.add(track)) {
+        onAnswer?.("audio.add", params, true);
+        return JSON.stringify({ payload: [0, [positionalTrack(track, template, ix)]] });
+      }
+    }
+    if ((/act=delete_audio(&|$)/.test(url) || params.act === "delete_audio") && isSavedMutation("audio.delete", params, tracks, saved)) {
+      const { id } = deleteTargetFromParams(params);
+      if (saved?.remove(id)) {
+        onAnswer?.("audio.delete", params, true);
+        return JSON.stringify({ payload: [0, []] });
+      }
+    }
+    if ((/act=restore_audio(&|$)/.test(url) || params.act === "restore_audio") && isSavedMutation("audio.restore", params, tracks, saved)) {
+      const id = Number(params.aid ?? params.audio_id);
+      if (saved?.restore(id)) {
+        onAnswer?.("audio.restore", params, true);
+        return JSON.stringify({ payload: [0, []] });
+      }
+    }
     const method = methodOf(url);
-    if (!method || method === "audio.getLyrics" || !concerns(params, tracks, lists, url)) return null;
-    const answer = answerMethod(method, params, tryJson(text), tracks, lists, names, mark, headerAction);
+    if (!method || method === "audio.getLyrics" || !concerns(method, params, tracks, lists, url, saved)) return null;
+    const answer = answerMethod(method, params, tryJson(text), tracks, lists, names, mark, headerAction, saved);
     onAnswer?.(method, params, !!answer);
     return answer ? JSON.stringify(answer) : null;
   }
@@ -2021,25 +2495,132 @@
 
   // src/core/engine.js
   var LYRICS_URL = /audio\.getLyrics/;
-  function createEngine(state2, { onSeen: onSeen2, log, onNameMiss, onPatched, onObjectSeen, onInserted, onInsertNote, onMaskedAlbum, onArrayItem, onTrack, onLyrics, onAnswer, onCover } = {}) {
+  function createEngine(state2, { onSeen: onSeen2, log, onNameMiss, onPatched, onObjectSeen, onInserted, onInsertNote, onMaskedAlbum, onArrayItem, onTrack, onLyrics, onAnswer, onCover, getUserId, onSavedChange } = {}) {
     let found = 0;
     let patched = 0;
     const shapeLogged = /* @__PURE__ */ new Set();
     let inserted = 0;
+    let learnedUserId = 0;
+    const undoSaved = /* @__PURE__ */ new Map();
     state2.synth ??= /* @__PURE__ */ new Map();
     state2.synthLists ??= /* @__PURE__ */ new Map();
+    state2.saved ??= { v: 1, updatedAt: 0, userId: 0, tracks: [] };
     const vkSeen = createSeen();
     const albumCovers = createAlbumCovers();
     let template = null;
     let headerAction = null;
+    const resolveUserId = () => {
+      const fromHook = Number(getUserId?.()) || 0;
+      if (fromHook > 0) return fromHook;
+      if (learnedUserId > 0) return learnedUserId;
+      return Number(state2.saved?.userId) || 0;
+    };
+    const rememberUserId = (id) => {
+      const n = Number(id);
+      if (!Number.isInteger(n) || n <= 0) return;
+      if (learnedUserId !== n) learnedUserId = n;
+      if (state2.saved && state2.saved.userId !== n) {
+        state2.saved = normalizeSavedStore({ ...state2.saved, userId: n });
+        onSavedChange?.(state2.saved);
+      }
+    };
+    const learnUserId = (value, url, request) => {
+      if (!value || typeof value !== "object") return;
+      if (Number.isInteger(Number(value.statsMeta?.id)) && Number(value.statsMeta.id) > 0) {
+        rememberUserId(value.statsMeta.id);
+      }
+      const checkInfo = (method, body, reqParams) => {
+        if (!body || typeof body !== "object") return;
+        if (/^account\.(getInfo|getProfileNavigationInfo|getProfileMenuData)$/.test(method)) {
+          const id = Number(body.response?.id ?? body.response?.user_id);
+          if (Number.isInteger(id) && id > 0) rememberUserId(id);
+        } else if (method === "users.get") {
+          const hasForeignIds = Boolean(reqParams?.user_ids && String(reqParams.user_ids).trim());
+          if (!hasForeignIds && Array.isArray(body.response) && body.response.length === 1) {
+            const id = Number(body.response[0]?.id);
+            if (Number.isInteger(id) && id > 0) rememberUserId(id);
+          }
+        }
+      };
+      const m = String(url).split("?")[0].match(/\/method\/([A-Za-z]+\.[A-Za-z]+)$/)?.[1] || "";
+      if (m === "batch.call" && Array.isArray(value.responses) && request?.body) {
+        const reqs = batchRequests(request.body);
+        if (reqs) {
+          reqs.forEach((one, i) => {
+            const at = value.responses.findIndex((r) => r && one.id !== void 0 && r.id === one.id);
+            const slot = value.responses[at === -1 ? i : at];
+            checkInfo(one.method, slot?.body, flatParams(one));
+          });
+        }
+      } else {
+        checkInfo(m, value, request?.params);
+      }
+    };
+    const savedController = {
+      get size() {
+        return Array.isArray(state2.saved?.tracks) ? state2.saved.tracks.length : 0;
+      },
+      get userId() {
+        return resolveUserId();
+      },
+      has(id) {
+        const n = Number(id);
+        return Array.isArray(state2.saved?.tracks) && state2.saved.tracks.some((t) => t.id === n);
+      },
+      canRestore(id) {
+        return undoSaved.has(Number(id));
+      },
+      toTrack(id, ownerId) {
+        const n = Number(id);
+        const list = Array.isArray(state2.saved?.tracks) ? state2.saved.tracks : [];
+        const inSaved = list.find((t) => t.id === n);
+        const rec = inSaved || undoSaved.get(n);
+        if (!rec) return null;
+        return buildSavedAudioObject(rec, ownerId || resolveUserId() || SYNTH_OWNER, { mark: state2.mark === true, like: Boolean(inSaved) });
+      },
+      add(track) {
+        const now = Date.now();
+        const rec = savedRecordFromTrack(track, now);
+        if (!rec) return null;
+        const cur = normalizeSavedStore(state2.saved);
+        const next = [rec, ...cur.tracks.filter((t) => t.id !== rec.id)];
+        state2.saved = normalizeSavedStore({ v: 1, updatedAt: now, userId: resolveUserId(), tracks: next });
+        undoSaved.delete(rec.id);
+        onSavedChange?.(state2.saved);
+        return rec;
+      },
+      remove(id) {
+        const n = Number(id);
+        const cur = normalizeSavedStore(state2.saved);
+        const hit = cur.tracks.find((t) => t.id === n);
+        if (!hit) return false;
+        undoSaved.set(n, hit);
+        state2.saved = normalizeSavedStore({ v: 1, updatedAt: Date.now(), userId: resolveUserId(), tracks: cur.tracks.filter((t) => t.id !== n) });
+        onSavedChange?.(state2.saved);
+        return true;
+      },
+      restore(id, ownerId) {
+        const n = Number(id);
+        const rec = undoSaved.get(n);
+        if (!rec) return null;
+        undoSaved.delete(n);
+        const now = Date.now();
+        const restoredRec = { ...rec, addedAt: now };
+        const cur = normalizeSavedStore(state2.saved);
+        state2.saved = normalizeSavedStore({ v: 1, updatedAt: now, userId: resolveUserId(), tracks: [restoredRec, ...cur.tracks.filter((t) => t.id !== n)] });
+        onSavedChange?.(state2.saved);
+        return buildSavedAudioObject(restoredRec, ownerId || resolveUserId() || SYNTH_OWNER, { mark: state2.mark === true });
+      }
+    };
     const noteHeader = (value) => {
       const learned = learnHeaderAction(value);
       if (learned && (!headerAction || learned.score > headerAction.score)) headerAction = learned;
     };
-    const synthetic = (text, url, request) => state2.enabled && request && (state2.synth.size || state2.synthLists.size || state2.names) ? completeSynthetic(text, url, request, {
+    const synthetic = (text, url, request) => state2.enabled && request && (state2.synth.size || state2.synthLists.size || state2.names || savedController.size) ? completeSynthetic(text, url, request, {
       tracks: state2.synth,
       lists: state2.synthLists,
       names: state2.names,
+      saved: savedController,
       mark: state2.mark === true,
       headerAction,
       template,
@@ -2047,6 +2628,25 @@
       onAnswer
     }) : null;
     const applyRoot = (target, targetUrl, params, info) => {
+      const methodPath = String(targetUrl).split("?")[0];
+      let savedAdded = 0;
+      if (savedController.size && /(?:catalog\.getAudio$|catalog\.getSection$|audio\.get$|audio\.getIdsBySource$)/.test(methodPath)) {
+        savedAdded = insertIntoMyMusic(target, state2.saved.tracks, {
+          userId: resolveUserId(),
+          params,
+          mark: info.mark,
+          onTrack: (t) => {
+            state2.synth.set(synthKey(t.id), t);
+            onTrack?.(`${t.owner_id}_${t.id}`, t.title, t.artist, t.duration, t.track_id);
+          },
+          onCover,
+          onOwner: (id) => rememberUserId(id)
+        });
+        if (savedAdded) {
+          inserted += savedAdded;
+          onInsertNote?.(targetUrl, `\u0438\u0437 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u044B\u0445: ${savedAdded}`, "\u043C\u043E\u0438 \u0442\u0440\u0435\u043A\u0438");
+        }
+      }
       if (/catalog\.getAudioSearch/.test(targetUrl)) {
         const added = injectSearchResults(target, state2.names, state2.synth, state2.synthLists, params, info);
         if (added) {
@@ -2054,13 +2654,13 @@
           onInserted?.(added, targetUrl);
           onInsertNote?.(targetUrl, `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u0432 \u043F\u043E\u0438\u0441\u043A: ${added}`, "\u043F\u043E\u0438\u0441\u043A");
         }
-        return added > 0;
+        return added > 0 || savedAdded > 0;
       }
-      if (target?.response?.artists?.some((a) => typeof a?.id === "string" && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return false;
+      if (target?.response?.artists?.some((a) => typeof a?.id === "string" && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return savedAdded > 0;
       const byList = /audio\.getAudiosByArtist/.test(targetUrl);
       const byCatalog = !byList && /catalog\.getAudioArtist/.test(targetUrl);
       const bySection = !byList && !byCatalog && /catalog\.getSection/.test(targetUrl);
-      if (!byList && !byCatalog && !bySection) return false;
+      if (!byList && !byCatalog && !bySection) return savedAdded > 0;
       let n = 0;
       if (byList || byCatalog) {
         n = (byList ? insertIntoArtistList : insertIntoCatalog)(target, state2.names, state2.synth, params, info);
@@ -2073,7 +2673,7 @@
       let cards = 0;
       if (byCatalog || bySection) {
         const beforeLists = state2.synthLists.size;
-        const about = { params, mark: info.mark, minOwn: bySection ? 3 : 1 };
+        const about = { params, mark: info.mark, minOwn: bySection ? 3 : 1, saved: savedController };
         cards = insertReleases(target, state2.names, vkSeen, state2.synth, state2.synthLists, about);
         if (cards && onCover && state2.synthLists.size > beforeLists) {
           for (const { playlist } of state2.synthLists.values()) {
@@ -2082,17 +2682,17 @@
         }
         if (cards || !/^(нет response|нет блоков с релизами)$/.test(about.reason)) onInsertNote?.(targetUrl, cards ? `\u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u043E \u043A\u0430\u0440\u0442\u043E\u0447\u0435\u043A: ${cards}` : about.reason || "?", "\u0440\u0435\u043B\u0438\u0437\u044B");
       }
-      return n + cards > 0;
+      return savedAdded + n + cards > 0;
     };
     const rootHook = (value, url, request) => {
-      if (!state2.enabled || !state2.insert || !state2.names) return false;
-      const info = { mark: state2.mark === true };
+      if (!state2.enabled || !state2.insert && !savedController.size) return false;
+      const info = { mark: state2.mark === true, saved: savedController };
       if (/batch\.call/.test(url) && value && Array.isArray(value.responses) && request?.body) {
         const reqs = batchRequests(request.body);
         if (reqs) {
           let changed = false;
           reqs.forEach((one, i) => {
-            if (!/^(?:catalog\.getAudioSearch|audio\.getAudiosByArtist|catalog\.getAudioArtist|catalog\.getSection)$/.test(one.method)) return;
+            if (!/^(?:catalog\.getAudio|catalog\.getAudioSearch|catalog\.getAudioArtist|catalog\.getSection|audio\.getAudiosByArtist|audio\.get|audio\.getIdsBySource)$/.test(one.method)) return;
             const at = value.responses.findIndex((r) => r && one.id !== void 0 && r.id === one.id);
             const slot = value.responses[at === -1 ? i : at];
             if (!slot || typeof slot !== "object" || !slot.body) return;
@@ -2127,7 +2727,8 @@
         const hasCover = typeof item[ix.covers] === "string" && /^(?:https?:)?\/\//i.test(item[ix.covers]);
         if (!template || !template[ix.covers] && hasCover) template = JSON.parse(JSON.stringify(item));
       }
-      if (item[ix.owner] !== SYNTH_OWNER) noteTrack(vkSeen, item[ix.title], item[ix.artist]);
+      if (item[ix.owner] === SYNTH_OWNER || savedController.has(item[ix.id])) return false;
+      noteTrack(vkSeen, item[ix.title], item[ix.artist]);
       if (!state2.enabled) return false;
       let patch = lookup(key, item[ix.title], item[ix.artist], item[ix.duration]);
       onArrayItem?.(item, ix, !!patch);
@@ -2154,8 +2755,11 @@
       found++;
       onSeen2?.(key, obj.title, obj.artist);
       onTrack?.(key, obj.title, obj.artist, obj.duration, obj.track_id);
-      if (obj.owner_id !== SYNTH_OWNER) noteTrack(vkSeen, obj.title, obj.artist);
-      else if (onCover && obj.thumb?.photo_600) onCover(obj.thumb.photo_600);
+      if (obj.owner_id === SYNTH_OWNER || savedController.has(obj.id)) {
+        if (onCover && obj.thumb?.photo_600) onCover(obj.thumb.photo_600);
+        return false;
+      }
+      noteTrack(vkSeen, obj.title, obj.artist);
       let patch = state2.enabled ? lookup(key, obj.title, obj.artist, obj.duration) : null;
       const album = state2.enabled && obj.owner_id !== SYNTH_OWNER ? albumCovers.forObject(obj) : "";
       let covered = false;
@@ -2304,6 +2908,7 @@
             if (state2.enabled) {
               albumCovers.note(v, url, request);
               noteHeader(v);
+              learnUserId(v, url, request);
             }
           }
         });
@@ -2317,6 +2922,7 @@
         if (state2.enabled) {
           albumCovers.note(value, url, request);
           noteHeader(value);
+          learnUserId(value, url, request);
         }
         const changed = walk(value, {
           ix,
@@ -2927,7 +3533,11 @@
             const headers = new Headers(response.headers);
             headers.delete("content-length");
             headers.delete("content-encoding");
-            const copy = new Response(withCovers, { status: response.status, statusText: response.statusText, headers });
+            const copy = new Response(withCovers, {
+              status: response.status >= 400 ? 200 : response.status,
+              statusText: response.status >= 400 ? "OK" : response.statusText,
+              headers
+            });
             try {
               Object.defineProperty(copy, "url", { value: response.url });
             } catch {
@@ -3665,9 +4275,18 @@
     // a sign after the title of replaced tracks
     synth: /* @__PURE__ */ new Map(),
     // the added tracks by key
+    saved: { v: 1, updatedAt: 0, tracks: [] },
+    // saved deleted tracks for «Моя музыка»
     lyrics: null
     // which track a lyrics request is about, and the lines of the list for it
   };
+  function hydrateSaved(raw) {
+    state.saved = reconcileSavedStores(raw, state.saved).data;
+    const owner = state.saved.userId || window.vk?.id || -1999999999;
+    for (const rec of state.saved.tracks) {
+      state.lyrics.note(`${owner}_${rec.id}`, rec.title, rec.artist, rec.duration, rec.id);
+    }
+  }
   var probe = createProbe({ state });
   var pageInited = false;
   var lyricWaiters = /* @__PURE__ */ new Map();
@@ -3695,6 +4314,11 @@
     });
   }
   state.lyrics = createLyrics({ state, load: loadLyrics });
+  try {
+    const raw = window.localStorage.getItem(SAVED_LS_KEY);
+    if (raw) hydrateSaved(JSON.parse(raw));
+  } catch {
+  }
   var pending = /* @__PURE__ */ new Map();
   var sent = /* @__PURE__ */ new Set();
   var timer = 0;
@@ -3874,7 +4498,9 @@
     onCover: (url) => {
       probe.cover(url);
       if (isProxyCoverUrl(url)) coverLoader.load(url);
-    }
+    },
+    getUserId: () => Number(window.vk?.id) || 0,
+    onSavedChange: (data) => emit(document, EVT_TO_EXT, { t: "saved-update", data })
   });
   installHooks({ state, engine, probe, covers: coverLoader });
   installPlayerCoverFix({ state, covers: coverLoader });
@@ -3910,8 +4536,11 @@
       state.jsonRe = regexFrom(cfg.jsonPattern);
       state.patches = new Map(Array.isArray(message.entries) ? message.entries : []);
       state.names = Array.isArray(message.names) && message.names.length ? createNameIndex(message.names) : null;
-      if (state.verbose) console.log(`[FckCensor VK] init: ${state.patches.size} overrides, ${state.names ? state.names.size : 0} names, enabled=${state.enabled}`);
+      if (message.saved) hydrateSaved(message.saved);
+      if (state.verbose) console.log(`[FckCensor VK] init: ${state.patches.size} overrides, ${state.names ? state.names.size : 0} names, saved=${state.saved.tracks.length}, enabled=${state.enabled}`);
       patchServerRenderedRows();
+    } else if (message.t === "saved-sync") {
+      hydrateSaved(message.saved);
     } else if (message.t === "stats-request") {
       emit(document, EVT_TO_EXT, {
         t: "stats",

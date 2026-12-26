@@ -3,7 +3,8 @@
 
 import { marked } from './mark.js'
 import { DEFAULT_INDEX, isAudioItem, itemKey, looksRestricted, objectKey, patchItem, patchObject, playlistSlots, setObjectCover } from './audio-item.js'
-import { SYNTH_OWNER, insertIntoArtistList, insertIntoCatalog } from './insert.js'
+import { SYNTH_OWNER, insertIntoArtistList, insertIntoCatalog, synthKey } from './insert.js'
+import { buildSavedAudioObject, insertIntoMyMusic, normalizeSavedStore, savedRecordFromTrack } from './library.js'
 import { SYNTH_ARTIST_PREFIX, injectSearchResults, learnHeaderAction } from './artists.js'
 import { createSeen, insertReleases, noteTrack } from './releases.js'
 import { batchRequests, completeSynthetic, flatParams } from './synthetic.js'
@@ -17,27 +18,134 @@ const LYRICS_URL = /audio\.getLyrics/
  * @param {{enabled:boolean, patches:Map<string,object>, names?:{match:Function}|null, ix:object, jsonRe:RegExp, debug:boolean}} state mutable, owned by the caller
  * @param {{onSeen?:(key:string,title:string,artist:string)=>void, log?:(...a:any[])=>void}} [hooks]
  */
-export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObjectSeen, onInserted, onInsertNote, onMaskedAlbum, onArrayItem, onTrack, onLyrics, onAnswer, onCover } = {}) {
+export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObjectSeen, onInserted, onInsertNote, onMaskedAlbum, onArrayItem, onTrack, onLyrics, onAnswer, onCover, getUserId, onSavedChange } = {}) {
     let found = 0
     let patched = 0
     const shapeLogged = new Set()
     let inserted = 0
+    let learnedUserId = 0
+    const undoSaved = new Map()
     state.synth ??= new Map() // tracks added to artist lists, by key (see insert.js)
     state.synthLists ??= new Map() // releases added to «Релизы», by key (see releases.js)
+    state.saved ??= { v: 1, updatedAt: 0, userId: 0, tracks: [] }
     const vkSeen = createSeen()
     const albumCovers = createAlbumCovers()
     let template = null // a positional track of VK's, the pattern for added ones
     let headerAction = null // real VK «Показать все» header button template learned from live responses
+    const resolveUserId = () => {
+        const fromHook = Number(getUserId?.()) || 0
+        if (fromHook > 0) return fromHook
+        if (learnedUserId > 0) return learnedUserId
+        return Number(state.saved?.userId) || 0
+    }
+    const rememberUserId = id => {
+        const n = Number(id)
+        if (!Number.isInteger(n) || n <= 0) return
+        if (learnedUserId !== n) learnedUserId = n
+        if (state.saved && state.saved.userId !== n) {
+            state.saved = normalizeSavedStore({ ...state.saved, userId: n })
+            onSavedChange?.(state.saved)
+        }
+    }
+    const learnUserId = (value, url, request) => {
+        if (!value || typeof value !== 'object') return
+        if (Number.isInteger(Number(value.statsMeta?.id)) && Number(value.statsMeta.id) > 0) {
+            rememberUserId(value.statsMeta.id)
+        }
+        const checkInfo = (method, body, reqParams) => {
+            if (!body || typeof body !== 'object') return
+            if (/^account\.(getInfo|getProfileNavigationInfo|getProfileMenuData)$/.test(method)) {
+                const id = Number(body.response?.id ?? body.response?.user_id)
+                if (Number.isInteger(id) && id > 0) rememberUserId(id)
+            } else if (method === 'users.get') {
+                const hasForeignIds = Boolean(reqParams?.user_ids && String(reqParams.user_ids).trim())
+                if (!hasForeignIds && Array.isArray(body.response) && body.response.length === 1) {
+                    const id = Number(body.response[0]?.id)
+                    if (Number.isInteger(id) && id > 0) rememberUserId(id)
+                }
+            }
+        }
+        const m = String(url).split('?')[0].match(/\/method\/([A-Za-z]+\.[A-Za-z]+)$/)?.[1] || ''
+        if (m === 'batch.call' && Array.isArray(value.responses) && request?.body) {
+            const reqs = batchRequests(request.body)
+            if (reqs) {
+                reqs.forEach((one, i) => {
+                    const at = value.responses.findIndex(r => r && one.id !== undefined && r.id === one.id)
+                    const slot = value.responses[at === -1 ? i : at]
+                    checkInfo(one.method, slot?.body, flatParams(one))
+                })
+            }
+        } else {
+            checkInfo(m, value, request?.params)
+        }
+    }
+    const savedController = {
+        get size() {
+            return Array.isArray(state.saved?.tracks) ? state.saved.tracks.length : 0
+        },
+        get userId() {
+            return resolveUserId()
+        },
+        has(id) {
+            const n = Number(id)
+            return Array.isArray(state.saved?.tracks) && state.saved.tracks.some(t => t.id === n)
+        },
+        canRestore(id) {
+            return undoSaved.has(Number(id))
+        },
+        toTrack(id, ownerId) {
+            const n = Number(id)
+            const list = Array.isArray(state.saved?.tracks) ? state.saved.tracks : []
+            const inSaved = list.find(t => t.id === n)
+            const rec = inSaved || undoSaved.get(n)
+            if (!rec) return null
+            return buildSavedAudioObject(rec, ownerId || resolveUserId() || SYNTH_OWNER, { mark: state.mark === true, like: Boolean(inSaved) })
+        },
+        add(track) {
+            const now = Date.now()
+            const rec = savedRecordFromTrack(track, now)
+            if (!rec) return null
+            const cur = normalizeSavedStore(state.saved)
+            const next = [rec, ...cur.tracks.filter(t => t.id !== rec.id)]
+            state.saved = normalizeSavedStore({ v: 1, updatedAt: now, userId: resolveUserId(), tracks: next })
+            undoSaved.delete(rec.id)
+            onSavedChange?.(state.saved)
+            return rec
+        },
+        remove(id) {
+            const n = Number(id)
+            const cur = normalizeSavedStore(state.saved)
+            const hit = cur.tracks.find(t => t.id === n)
+            if (!hit) return false
+            undoSaved.set(n, hit)
+            state.saved = normalizeSavedStore({ v: 1, updatedAt: Date.now(), userId: resolveUserId(), tracks: cur.tracks.filter(t => t.id !== n) })
+            onSavedChange?.(state.saved)
+            return true
+        },
+        restore(id, ownerId) {
+            const n = Number(id)
+            const rec = undoSaved.get(n)
+            if (!rec) return null
+            undoSaved.delete(n)
+            const now = Date.now()
+            const restoredRec = { ...rec, addedAt: now }
+            const cur = normalizeSavedStore(state.saved)
+            state.saved = normalizeSavedStore({ v: 1, updatedAt: now, userId: resolveUserId(), tracks: [restoredRec, ...cur.tracks.filter(t => t.id !== n)] })
+            onSavedChange?.(state.saved)
+            return buildSavedAudioObject(restoredRec, ownerId || resolveUserId() || SYNTH_OWNER, { mark: state.mark === true })
+        },
+    }
     const noteHeader = value => {
         const learned = learnHeaderAction(value)
         if (learned && (!headerAction || learned.score > headerAction.score)) headerAction = learned
     }
     const synthetic = (text, url, request) =>
-        state.enabled && request && (state.synth.size || state.synthLists.size || state.names)
+        state.enabled && request && (state.synth.size || state.synthLists.size || state.names || savedController.size)
             ? completeSynthetic(text, url, request, {
                   tracks: state.synth,
                   lists: state.synthLists,
                   names: state.names,
+                  saved: savedController,
                   mark: state.mark === true,
                   headerAction,
                   template,
@@ -46,8 +154,27 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
               })
             : null
 
-    // Whole-answer changes: virtual FACE search results + missing tracks/releases on real artist pages.
+    // Whole-answer changes: saved deleted tracks in «Моя музыка» + virtual FACE search results + missing tracks/releases on real artist pages.
     const applyRoot = (target, targetUrl, params, info) => {
+        const methodPath = String(targetUrl).split('?')[0]
+        let savedAdded = 0
+        if (savedController.size && /(?:catalog\.getAudio$|catalog\.getSection$|audio\.get$|audio\.getIdsBySource$)/.test(methodPath)) {
+            savedAdded = insertIntoMyMusic(target, state.saved.tracks, {
+                userId: resolveUserId(),
+                params,
+                mark: info.mark,
+                onTrack: t => {
+                    state.synth.set(synthKey(t.id), t)
+                    onTrack?.(`${t.owner_id}_${t.id}`, t.title, t.artist, t.duration, t.track_id)
+                },
+                onCover,
+                onOwner: id => rememberUserId(id),
+            })
+            if (savedAdded) {
+                inserted += savedAdded
+                onInsertNote?.(targetUrl, `из сохранённых: ${savedAdded}`, 'мои треки')
+            }
+        }
         if (/catalog\.getAudioSearch/.test(targetUrl)) {
             const added = injectSearchResults(target, state.names, state.synth, state.synthLists, params, info)
             if (added) {
@@ -55,13 +182,13 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
                 onInserted?.(added, targetUrl)
                 onInsertNote?.(targetUrl, `добавлено в поиск: ${added}`, 'поиск')
             }
-            return added > 0
+            return added > 0 || savedAdded > 0
         }
-        if (target?.response?.artists?.some(a => typeof a?.id === 'string' && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return false
+        if (target?.response?.artists?.some(a => typeof a?.id === 'string' && a.id.startsWith(SYNTH_ARTIST_PREFIX))) return savedAdded > 0
         const byList = /audio\.getAudiosByArtist/.test(targetUrl)
         const byCatalog = !byList && /catalog\.getAudioArtist/.test(targetUrl)
         const bySection = !byList && !byCatalog && /catalog\.getSection/.test(targetUrl)
-        if (!byList && !byCatalog && !bySection) return false
+        if (!byList && !byCatalog && !bySection) return savedAdded > 0
         let n = 0
         if (byList || byCatalog) {
             n = (byList ? insertIntoArtistList : insertIntoCatalog)(target, state.names, state.synth, params, info)
@@ -74,7 +201,7 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
         let cards = 0
         if (byCatalog || bySection) {
             const beforeLists = state.synthLists.size
-            const about = { params, mark: info.mark, minOwn: bySection ? 3 : 1 }
+            const about = { params, mark: info.mark, minOwn: bySection ? 3 : 1, saved: savedController }
             cards = insertReleases(target, state.names, vkSeen, state.synth, state.synthLists, about)
             if (cards && onCover && state.synthLists.size > beforeLists) {
                 for (const { playlist } of state.synthLists.values()) {
@@ -83,18 +210,18 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
             }
             if (cards || !/^(нет response|нет блоков с релизами)$/.test(about.reason)) onInsertNote?.(targetUrl, cards ? `добавлено карточек: ${cards}` : about.reason || '?', 'релизы')
         }
-        return n + cards > 0
+        return savedAdded + n + cards > 0
     }
 
     const rootHook = (value, url, request) => {
-        if (!state.enabled || !state.insert || !state.names) return false
-        const info = { mark: state.mark === true }
+        if (!state.enabled || (!state.insert && !savedController.size)) return false
+        const info = { mark: state.mark === true, saved: savedController }
         if (/batch\.call/.test(url) && value && Array.isArray(value.responses) && request?.body) {
             const reqs = batchRequests(request.body)
             if (reqs) {
                 let changed = false
                 reqs.forEach((one, i) => {
-                    if (!/^(?:catalog\.getAudioSearch|audio\.getAudiosByArtist|catalog\.getAudioArtist|catalog\.getSection)$/.test(one.method)) return
+                    if (!/^(?:catalog\.getAudio|catalog\.getAudioSearch|catalog\.getAudioArtist|catalog\.getSection|audio\.getAudiosByArtist|audio\.get|audio\.getIdsBySource)$/.test(one.method)) return
                     const at = value.responses.findIndex(r => r && one.id !== undefined && r.id === one.id)
                     const slot = value.responses[at === -1 ? i : at]
                     if (!slot || typeof slot !== 'object' || !slot.body) return
@@ -133,7 +260,8 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
             const hasCover = typeof item[ix.covers] === 'string' && /^(?:https?:)?\/\//i.test(item[ix.covers])
             if (!template || (!template[ix.covers] && hasCover)) template = JSON.parse(JSON.stringify(item))
         }
-        if (item[ix.owner] !== SYNTH_OWNER) noteTrack(vkSeen, item[ix.title], item[ix.artist]) // an added one is not VK's
+        if (item[ix.owner] === SYNTH_OWNER || savedController.has(item[ix.id])) return false
+        noteTrack(vkSeen, item[ix.title], item[ix.artist]) // an added one is not VK's
         if (!state.enabled) return false
         let patch = lookup(key, item[ix.title], item[ix.artist], item[ix.duration])
         onArrayItem?.(item, ix, !!patch)
@@ -162,8 +290,11 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
         found++
         onSeen?.(key, obj.title, obj.artist)
         onTrack?.(key, obj.title, obj.artist, obj.duration, obj.track_id)
-        if (obj.owner_id !== SYNTH_OWNER) noteTrack(vkSeen, obj.title, obj.artist)
-        else if (onCover && obj.thumb?.photo_600) onCover(obj.thumb.photo_600)
+        if (obj.owner_id === SYNTH_OWNER || savedController.has(obj.id)) {
+            if (onCover && obj.thumb?.photo_600) onCover(obj.thumb.photo_600)
+            return false
+        }
+        noteTrack(vkSeen, obj.title, obj.artist)
         let patch = state.enabled ? lookup(key, obj.title, obj.artist, obj.duration) : null
         // a greyed-out track has no picture of its own: the cover of VK's own album is the right one, whatever the list brings
         const album = state.enabled && obj.owner_id !== SYNTH_OWNER ? albumCovers.forObject(obj) : ''
@@ -322,6 +453,7 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
                     if (state.enabled) {
                         albumCovers.note(v, url, request)
                         noteHeader(v)
+                        learnUserId(v, url, request)
                     }
                 },
             })
@@ -336,6 +468,7 @@ export function createEngine(state, { onSeen, log, onNameMiss, onPatched, onObje
             if (state.enabled) {
                 albumCovers.note(value, url, request)
                 noteHeader(value)
+                learnUserId(value, url, request)
             }
             const changed = walk(value, {
                 ix,

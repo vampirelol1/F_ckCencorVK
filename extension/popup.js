@@ -283,6 +283,34 @@
     return scrub(out.join("\n"));
   }
 
+  // src/core/updatestore.js
+  var DB = "fck-selfupdate";
+  var STORE = "kv";
+  function open() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  async function run(mode, fn) {
+    const db = await open();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE, mode);
+        const request = fn(tx.objectStore(STORE));
+        tx.oncomplete = () => resolve(request ? request.result : void 0);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally {
+      db.close();
+    }
+  }
+  var get = (key) => run("readonly", (s) => s.get(key));
+  var getReportFolder = () => get("report_folder");
+
   // src/popup/popup.js
   var $ = (id) => document.getElementById(id);
   var settings = normalizeSettings(null);
@@ -471,8 +499,7 @@
         say(hint, "\u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0432\u043A\u043B\u0430\u0434\u043A\u0443 vk.ru (\u0438 \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0435\u0451 \u043F\u043E\u0441\u043B\u0435 \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0438 \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u0438\u044F), \u0437\u0430\u0442\u0435\u043C \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435.", "err");
       }
     });
-    $("copyReport").addEventListener("click", async () => {
-      const status = $("reportStatus");
+    const buildReport = async () => {
       let reply = null;
       try {
         reply = await chrome.tabs.sendMessage(await activeTabId(), { type: "fck:report" });
@@ -488,18 +515,87 @@
         list: remote_meta,
         yandex: yandex_meta
       });
+      const pad = (n) => String(n).padStart(2, "0");
+      const now = /* @__PURE__ */ new Date();
+      const filename = `fckcensor-vk-report-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.txt`;
+      return { reply, text, filename };
+    };
+    const triggerBlobDownload = (text, filename) => {
+      const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.hidden = true;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1e4);
+    };
+    const fallbackTextarea = (status, text, reply) => {
       const box = $("reportText");
       box.hidden = false;
       box.value = text;
       box.focus();
       box.select();
-      if (!reply?.ok) return say(status, "\u0412\u043A\u043B\u0430\u0434\u043A\u0430 \u0412\u041A \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430. \u041E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 vk.ru, \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u0443 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u043D\u0430 \u043D\u0435\u0439. \u041E\u0442\u0447\u0451\u0442 \u043D\u0438\u0436\u0435 \u0431\u0435\u0437 \u0434\u0430\u043D\u043D\u044B\u0445 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B.", "err");
-      try {
-        await navigator.clipboard.writeText(text);
-        say(status, "\u0421\u043A\u043E\u043F\u0438\u0440\u043E\u0432\u0430\u043D\u043E. \u0412\u0441\u0442\u0430\u0432\u044C\u0442\u0435 \u0442\u0435\u043A\u0441\u0442 \u0432 \u0447\u0430\u0442.", "ok");
-      } catch {
-        say(status, "\u0422\u0435\u043A\u0441\u0442 \u0432\u044B\u0434\u0435\u043B\u0435\u043D \u043D\u0438\u0436\u0435: \u043D\u0430\u0436\u043C\u0438\u0442\u0435 Ctrl+C \u0438 \u0432\u0441\u0442\u0430\u0432\u044C\u0442\u0435 \u0432 \u0447\u0430\u0442.", "ok");
+      if (!reply?.ok) return say(status, "\u0412\u043A\u043B\u0430\u0434\u043A\u0430 \u0412\u041A \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430. \u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043A\u0430\u0447\u0430\u0442\u044C \u0444\u0430\u0439\u043B \u2014 \u043E\u0442\u0447\u0451\u0442 \u043F\u043E\u043A\u0430\u0437\u0430\u043D \u043D\u0438\u0436\u0435 \u0431\u0435\u0437 \u0434\u0430\u043D\u043D\u044B\u0445 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B.", "err");
+      say(status, "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043A\u0430\u0447\u0430\u0442\u044C \u0444\u0430\u0439\u043B \u2014 \u0442\u0435\u043A\u0441\u0442 \u0432\u044B\u0434\u0435\u043B\u0435\u043D \u043D\u0438\u0436\u0435, \u043D\u0430\u0436\u043C\u0438\u0442\u0435 Ctrl+C.", "ok");
+    };
+    const showReportFolder = async () => {
+      const btn = $("saveReportAs");
+      if (!btn) return;
+      const { report_folder_name: storedName } = await chrome.storage.local.get("report_folder_name");
+      let name = typeof storedName === "string" ? storedName : "";
+      if (!name) {
+        const folder = await getReportFolder().catch(() => null);
+        if (folder?.name) {
+          name = folder.name;
+          chrome.storage.local.set({ report_folder_name: name }).catch(() => {
+          });
+        }
       }
+      btn.classList.toggle("active", Boolean(name));
+      btn.title = name ? `\u041F\u0430\u043F\u043A\u0430 \u0434\u043B\u044F \u043E\u0442\u0447\u0451\u0442\u043E\u0432: \xAB${name}\xBB (\u043D\u0430\u0436\u043C\u0438\u0442\u0435, \u0447\u0442\u043E\u0431\u044B \u0441\u043C\u0435\u043D\u0438\u0442\u044C \u0438\u043B\u0438 \u0441\u0431\u0440\u043E\u0441\u0438\u0442\u044C)` : "\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u043F\u0430\u043F\u043A\u0443 \u0434\u043B\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0438\u044F \u043E\u0442\u0447\u0451\u0442\u043E\u0432";
+    };
+    $("copyReport").addEventListener("click", async () => {
+      const status = $("reportStatus");
+      const { reply, text, filename } = await buildReport();
+      const box = $("reportText");
+      const folder = await getReportFolder().catch(() => null);
+      if (folder) {
+        try {
+          const perm = await folder.queryPermission?.({ mode: "readwrite" }).catch(() => "denied");
+          if (perm === "granted") {
+            const fh = await folder.getFileHandle(filename, { create: true });
+            const w = await fh.createWritable();
+            await w.write(text);
+            await w.close();
+            box.hidden = true;
+            if (!reply?.ok) return say(status, `\u0412\u043A\u043B\u0430\u0434\u043A\u0430 \u0412\u041A \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430. \u041E\u0442\u0447\u0451\u0442 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D \u0432 \xAB${folder.name}\xBB \u0431\u0435\u0437 \u0434\u0430\u043D\u043D\u044B\u0445 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B: ${filename}`, "err");
+            return say(status, `\u041E\u0442\u0447\u0451\u0442 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D \u0432 \xAB${folder.name}\xBB: ${filename}`, "ok");
+          }
+        } catch {
+        }
+        try {
+          triggerBlobDownload(text, filename);
+          box.hidden = true;
+          return say(status, `\u041D\u0435\u0442 \u0434\u043E\u0441\u0442\u0443\u043F\u0430 \u043A \u043F\u0430\u043F\u043A\u0435 \xAB${folder.name}\xBB \u2014 \u0441\u043A\u0430\u0447\u0430\u043D\u043E \u0432 \xAB\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0438\xBB. \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \u0438\u043A\u043E\u043D\u043A\u0443 \u043F\u0430\u043F\u043A\u0438, \u0447\u0442\u043E\u0431\u044B \u0432\u044B\u0431\u0440\u0430\u0442\u044C \u0435\u0451 \u0437\u0430\u043D\u043E\u0432\u043E.`, "warn");
+        } catch {
+          return fallbackTextarea(status, text, reply);
+        }
+      }
+      try {
+        triggerBlobDownload(text, filename);
+        box.hidden = true;
+        if (!reply?.ok) return say(status, `\u0412\u043A\u043B\u0430\u0434\u043A\u0430 \u0412\u041A \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B\u0430. \u041E\u0442\u0447\u0451\u0442 \u0441\u043A\u0430\u0447\u0430\u043D \u0431\u0435\u0437 \u0434\u0430\u043D\u043D\u044B\u0445 \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B: ${filename}`, "err");
+        say(status, `\u041E\u0442\u0447\u0451\u0442 \u0441\u043A\u0430\u0447\u0430\u043D: ${filename}`, "ok");
+      } catch {
+        fallbackTextarea(status, text, reply);
+      }
+    });
+    $("saveReportAs")?.addEventListener("click", async () => {
+      await chrome.tabs.create({ url: chrome.runtime.getURL("update.html?mode=report-folder") });
+      window.close();
     });
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;
@@ -507,6 +603,7 @@
         settings = normalizeSettings(changes.settings.newValue);
       }
       if (changes.selfupdate_meta) showSelfUpdate();
+      if (changes.report_folder_name) showReportFolder();
       if (changes.settings || changes.remote_meta) showListStatus();
       else if (changes.yandex_meta) showNames();
     });
@@ -556,7 +653,7 @@
       await save({ yandexToken: token });
       say(status, token ? `\u0422\u043E\u043A\u0435\u043D \u043F\u0440\u0438\u043D\u044F\u0442 (${token.length} \u0441\u0438\u043C\u0432\u043E\u043B\u043E\u0432). \u041D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A \u0438 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F\xBB.` : "\u0422\u043E\u043A\u0435\u043D \u0443\u0434\u0430\u043B\u0451\u043D.", "ok");
     });
-    await Promise.all([showSelfUpdate(), showListStatus(), refreshTabStatus()]);
+    await Promise.all([showSelfUpdate(), showListStatus(), refreshTabStatus(), showReportFolder()]);
     $("selfCheck").addEventListener("click", async () => {
       $("selfCheck").disabled = true;
       say($("selfStatus"), "\u041F\u0440\u043E\u0432\u0435\u0440\u044F\u044E\u2026");

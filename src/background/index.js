@@ -5,7 +5,8 @@
 // (ETag / 304), and a failed refresh only records the error.
 
 import { isProxyCoverUrl } from '../core/covers.js'
-import { compileExtraNames, compileList, compileYandexList, isYandexList, safeUrl } from '../core/list.js'
+import { compileExtraNames, compileList, compileYandexList, isYandexList, mergeExtraLists, safeUrl } from '../core/list.js'
+import bundledExtra from '../../list/extra.json'
 import { buildNameEntries } from '../core/names.js'
 import { rebuildNames, resolveNames } from './names.js'
 import { DEFAULT_SETTINGS, isListReady, normalizeSettings } from '../core/settings.js'
@@ -60,6 +61,38 @@ async function autoResolveNames() {
 // Replacements accepted by the repository owner (list/extra.json in the extension's repository): they apply to everyone and win over
 // the community list, because they are keyed by the VK track itself.
 const EXTRA_PATH = 'list/extra.json'
+const BUNDLED_EXTRA_SIG = JSON.stringify([
+    Object.keys(bundledExtra?.tracks || {}).length,
+    Array.isArray(bundledExtra?.byName) ? bundledExtra.byName.length : 0,
+    ...(Array.isArray(bundledExtra?.byName) ? bundledExtra.byName.map(x => `${x.title}|${x.year || 0}|${x.date || ''}`) : []),
+])
+
+async function applyExtraJson(remoteJson, metaPatch = {}) {
+    const extVersion = chrome.runtime.getManifest().version
+    const merged = mergeExtraLists(remoteJson, bundledExtra)
+    const { entries } = compileList(merged, { extVersion })
+    const { candidates: extraCandidates } = compileExtraNames(merged, { extVersion })
+    const { entries: extraNames } = buildNameEntries(extraCandidates, {})
+    await chrome.storage.local.set({
+        extra_entries: [...entries],
+        extra_names: extraNames,
+        extra_remote: remoteJson || null,
+        extra_meta: { ...metaPatch, bundledSig: BUNDLED_EXTRA_SIG, extVersion, count: entries.size + extraNames.length },
+    })
+}
+
+async function ensureBundledExtras() {
+    try {
+        const { extra_meta: old = {}, extra_remote: remoteJson = null } = await chrome.storage.local.get(['extra_meta', 'extra_remote'])
+        const extVersion = chrome.runtime.getManifest().version
+        if (old.bundledSig === BUNDLED_EXTRA_SIG && old.extVersion === extVersion) return
+        await applyExtraJson(remoteJson, { etag: old.etag || '', checkedAt: old.checkedAt || Date.now(), error: old.error || '' })
+        await publishRemote()
+        await rebuildNames()
+    } catch {
+        /* keep existing cache */
+    }
+}
 
 async function publishRemote() {
     const { remote_meta: meta, extra_entries: extra } = await chrome.storage.local.get(['remote_meta', 'extra_entries'])
@@ -74,33 +107,38 @@ async function publishRemote() {
 
 export async function refreshExtras({ force = false } = {}) {
     try {
-        const { extra_meta: old = {} } = await chrome.storage.local.get('extra_meta')
+        const { extra_meta: old = {}, extra_remote: extraRemote = null } = await chrome.storage.local.get(['extra_meta', 'extra_remote'])
+        const extVersion = chrome.runtime.getManifest().version
         const headers = force || !old.etag ? {} : { 'If-None-Match': old.etag }
         const response = await fetch(await repoFileUrl(EXTRA_PATH), { headers, cache: 'no-store', credentials: 'omit', redirect: 'follow' })
-        if (response.status === 304) return await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: '' } })
+        if (response.status === 304) {
+            if (old.bundledSig !== BUNDLED_EXTRA_SIG || old.extVersion !== extVersion) {
+                await applyExtraJson(extraRemote, { etag: old.etag || '', checkedAt: Date.now(), error: '' })
+            } else {
+                await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: '' } })
+            }
+            return
+        }
         if (response.status === 404) {
-            // no such file yet: nothing to add
-            await chrome.storage.local.set({ extra_entries: [], extra_names: [], extra_meta: { checkedAt: Date.now(), count: 0, error: '' } })
+            await applyExtraJson(null, { etag: '', checkedAt: Date.now(), error: '' })
         } else {
             if (!response.ok) throw new Error(`HTTP ${response.status}`)
             if (Number(response.headers.get('content-length')) > MAX_BYTES) throw new Error('Файл замен слишком большой')
             const text = await response.text()
             if (text.length > MAX_BYTES) throw new Error('Файл замен слишком большой')
             const json = JSON.parse(text)
-            const extVersion = chrome.runtime.getManifest().version
-            const { entries } = compileList(json, { extVersion })
-            const { candidates: extraCandidates } = compileExtraNames(json, { extVersion })
-            const { entries: extraNames } = buildNameEntries(extraCandidates, {})
-            await chrome.storage.local.set({
-                extra_entries: [...entries],
-                extra_names: extraNames,
-                extra_meta: { etag: response.headers.get('etag') || '', checkedAt: Date.now(), count: entries.size + extraNames.length, error: '' },
-            })
+            await applyExtraJson(json, { etag: response.headers.get('etag') || '', checkedAt: Date.now(), error: '' })
         }
     } catch (error) {
-        // keep what we have
-        const { extra_meta: old = {} } = await chrome.storage.local.get('extra_meta')
-        await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: String((error && error.message) || error) } })
+        // keep what we have, still guaranteeing bundled extras are applied
+        const msg = String((error && error.message) || error)
+        const { extra_meta: old = {}, extra_remote: extraRemote = null } = await chrome.storage.local.get(['extra_meta', 'extra_remote'])
+        const extVersion = chrome.runtime.getManifest().version
+        if (old.bundledSig !== BUNDLED_EXTRA_SIG || old.extVersion !== extVersion) {
+            await applyExtraJson(extraRemote, { etag: old.etag || '', checkedAt: Date.now(), error: msg })
+        } else {
+            await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: msg } })
+        }
     } finally {
         await publishRemote()
         await rebuildNames()
@@ -183,6 +221,7 @@ chrome.alarms.get(UPDATE_ALARM).then(alarm => {
 })
 
 syncActionIcon()
+ensureBundledExtras()
 
 chrome.runtime.onStartup.addListener(() => {
     syncActionIcon()

@@ -60,6 +60,10 @@ kbd { display: inline-block; margin: 0 1px; padding: 0 5px; border: 1px solid va
 
 /* fields and buttons */
 .row { display: flex; gap: 6px }
+.report-actions > .wide { flex: 1; min-width: 0 }
+.btn-icon { flex: none; width: 38px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--muted) }
+.btn-icon:hover { color: var(--accent) }
+.btn-icon.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft) }
 .field { display: grid; gap: 4px; font-weight: 600 }
 input[type=url], input[type=text], input[type=password], textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--inset); color: var(--fg); font-weight: 400 }
 input[type=url]:focus, input[type=text]:focus, input[type=password]:focus, textarea:focus { border-color: var(--accent) }

@@ -296,6 +296,47 @@
     }
     return { candidates, rejected };
   }
+  function mergeExtraLists(remoteJson, bundledJson) {
+    const remote = remoteJson && typeof remoteJson === "object" && !Array.isArray(remoteJson) ? remoteJson : null;
+    const bundled = bundledJson && typeof bundledJson === "object" && !Array.isArray(bundledJson) ? bundledJson : null;
+    if (!remote) return bundled || { schema: 1, tracks: {}, byName: [] };
+    if (!bundled) return remote;
+    const tracks = {
+      ...bundled.tracks && typeof bundled.tracks === "object" ? bundled.tracks : {},
+      ...remote.tracks && typeof remote.tracks === "object" ? remote.tracks : {}
+    };
+    const keyOf = (item) => {
+      if (!item || typeof item !== "object") return "";
+      const t = typeof item.title === "string" ? item.title.normalize("NFKC").toLowerCase().replace(/ё/g, "\u0435").replace(/[^\p{L}\p{N}]+/gu, " ").trim() : "";
+      const aList = Array.isArray(item.artists) ? item.artists : typeof item.artist === "string" ? [item.artist] : [];
+      const a = typeof aList[0] === "string" ? aList[0].normalize("NFKC").toLowerCase().replace(/ё/g, "\u0435").replace(/[^\p{L}\p{N}]+/gu, " ").trim() : "";
+      return t && a ? `${t}\0${a}` : "";
+    };
+    const remoteByName = Array.isArray(remote.byName) ? remote.byName : [];
+    const bundledByName = Array.isArray(bundled.byName) ? bundled.byName : [];
+    const bundledMap = /* @__PURE__ */ new Map();
+    for (const item of bundledByName) {
+      const k = keyOf(item);
+      if (k && !bundledMap.has(k)) bundledMap.set(k, item);
+    }
+    const mergedByName = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of remoteByName) {
+      const k = keyOf(item);
+      if (k) {
+        seen.add(k);
+        const local = bundledMap.get(k);
+        mergedByName.push(local ? { ...local, ...item } : item);
+      } else {
+        mergedByName.push(item);
+      }
+    }
+    for (const item of bundledByName) {
+      const k = keyOf(item);
+      if (!k || !seen.has(k)) mergedByName.push(item);
+    }
+    return { ...bundled, ...remote, schema: 1, tracks, byName: mergedByName };
+  }
 
   // src/core/names.js
   var BRACKET_CREDIT = /[(\[]\s*(?:feat\.?|ft\.?|featuring|prod\.?|при уч\.?|при участии|с уч\.?)[^)\]]*[)\]]/giu;
@@ -395,6 +436,616 @@
       return false;
     }
   }
+
+  // list/extra.json
+  var extra_default = {
+    schema: 1,
+    tracks: {},
+    byName: [
+      {
+        title: "\u0410\u0440\u0442\u0443\u0440",
+        artists: ["163ONMYNECK", "MAYOT"],
+        url: "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/tracks/163onmyneck-artur.mp3",
+        durationSec: 150,
+        album: "NO OFFENCE",
+        albumArtists: ["163ONMYNECK"],
+        year: 2023
+      },
+      {
+        title: "\u0416\u0438\u0437\u043D\u044C",
+        artists: ["FACE"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000167",
+        durationSec: 123,
+        album: "HATE LOVE",
+        albumArtists: ["FACE"],
+        year: 2017,
+        date: "2017-04-08",
+        cover: "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+      },
+      {
+        title: "\u0410\u043D\u0442\u0438\u0434\u0435\u043F\u0440\u0435\u0441\u0441\u0430\u043D\u0442",
+        artists: ["FACE"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000165",
+        durationSec: 120,
+        album: "HATE LOVE",
+        albumArtists: ["FACE"],
+        year: 2017,
+        date: "2017-04-08",
+        cover: "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+      },
+      {
+        title: "\u0415\u0441\u043B\u0438 \u0440\u044D\u043F \u043D\u0435 \u0434\u0430\u0441\u0442 \u043C\u043D\u0435 \u0434\u0435\u043D\u0435\u0433",
+        artists: ["FACE"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000161",
+        durationSec: 131,
+        album: "HATE LOVE",
+        albumArtists: ["FACE"],
+        year: 2017,
+        date: "2017-04-08",
+        cover: "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+      },
+      {
+        title: "\u0412 \u043A\u043E\u043C\u043D\u0430\u0442\u0430\u0445 \u0442\u044C\u043C\u044B",
+        artists: ["FACE"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000162",
+        durationSec: 178,
+        album: "HATE LOVE",
+        albumArtists: ["FACE"],
+        year: 2017,
+        date: "2017-04-08",
+        cover: "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+      },
+      {
+        title: "\u0416\u0438\u0437\u043D\u044C \u043F\u043E\u0441\u043B\u0435 \u0441\u043C\u0435\u0440\u0442\u0438",
+        artists: ["FACE"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000163",
+        durationSec: 24,
+        album: "HATE LOVE",
+        albumArtists: ["FACE"],
+        year: 2017,
+        date: "2017-04-08",
+        cover: "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+      },
+      {
+        title: "\u0414\u0438\u043A \u043F\u0438\u043A (\u0411\u043E\u043D\u0443\u0441-\u0442\u0440\u0435\u043A)",
+        artists: ["FACE"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_14/refs/heads/main/tracks/600000001000164",
+        durationSec: 193,
+        album: "HATE LOVE",
+        albumArtists: ["FACE"],
+        year: 2017,
+        date: "2017-04-08",
+        cover: "https://raw.githubusercontent.com/vampirelol1/F_ckCencorVK/main/covers/face-hate-love.jpg"
+      },
+      {
+        title: "\u0422\u044B \u043B\u044E\u0431\u0438\u0448\u044C \u0442\u0440\u0430\u0432\u043A\u0443",
+        artists: ["CUPSIZE"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_01/refs/heads/main/tracks/110945091",
+        durationSec: 123,
+        album: "\u0415\u0431\u0438 \u043C\u0435\u043D\u044F, \u043C\u0430\u043B\u044B\u0448\u043A\u0430",
+        albumArtists: ["CUPSIZE"],
+        year: 2023,
+        date: "2023-01-27",
+        cover: "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/covers/2000000004.png",
+        lyrics: "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/lyrics/110945091.lrc?v=1794435982"
+      },
+      {
+        title: "\u0412\u043D\u0443\u0442\u0440\u0438",
+        artists: ["\u0441\u0435\u043C\u044C\u0441\u043E\u0442 \u0441\u0435\u043C\u044C", "\u041A\u0438\u0448\u043B\u0430\u043A"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_04/refs/heads/main/tracks/108523845",
+        durationSec: 146,
+        album: "\u041F\u0430\u0446\u0430\u043D\u0441\u043A\u0438\u0439 \u044D\u043C\u043E-\u0440\u044D\u043F",
+        albumArtists: ["\u041A\u0438\u0448\u043B\u0430\u043A", "\u0441\u0435\u043C\u044C\u0441\u043E\u0442 \u0441\u0435\u043C\u044C"],
+        year: 2022,
+        date: "2022-11-11",
+        cover: "https://avatars.yandex.net/get-music-content/16508792/fa9ed667.a.23947369-2/400x400",
+        albumType: "compilation"
+      },
+      {
+        title: "\u0414\u0435\u0436\u0430\u0432\u044E",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000169",
+        durationSec: 174,
+        album: "Karmageddon",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-08-15",
+        cover: "https://avatars.yandex.net/get-music-content/20712233/ed9c6b78.a.8402914-1/400x400"
+      },
+      {
+        title: "\u0414\u0435\u0440\u0436\u0443 \u0440\u0430\u0439\u043E\u043D",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000170",
+        durationSec: 225,
+        album: "Karmageddon",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-08-15",
+        cover: "https://avatars.yandex.net/get-music-content/20712233/ed9c6b78.a.8402914-1/400x400"
+      },
+      {
+        title: "\u0412\u0441\u0435 \u0447\u0442\u043E \u0443\u0433\u043E\u0434\u043D\u043E",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000171",
+        durationSec: 143,
+        album: "Karmageddon",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-08-15",
+        cover: "https://avatars.yandex.net/get-music-content/20712233/ed9c6b78.a.8402914-1/400x400"
+      },
+      {
+        title: "Deep End",
+        artists: ["kizaru", "Smokepurpp"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000172",
+        durationSec: 273,
+        album: "Karmageddon",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-08-15",
+        cover: "https://avatars.yandex.net/get-music-content/20712233/ed9c6b78.a.8402914-1/400x400"
+      },
+      {
+        title: "Smooth operator",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000173",
+        durationSec: 138,
+        album: "Karmageddon",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-08-15",
+        cover: "https://avatars.yandex.net/get-music-content/20712233/ed9c6b78.a.8402914-1/400x400"
+      },
+      {
+        title: "\u042F \u0441\u0434\u0435\u043B\u0430\u043B \u044D\u0442\u043E",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000174",
+        durationSec: 181,
+        album: "Karmageddon",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-08-15",
+        cover: "https://avatars.yandex.net/get-music-content/20712233/ed9c6b78.a.8402914-1/400x400"
+      },
+      {
+        title: "\u0415\u0449\u0435 \u043E\u0434\u043D\u0430 \u043D\u043E\u0447\u044C",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000175",
+        durationSec: 174,
+        album: "Karmageddon",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-08-15",
+        cover: "https://avatars.yandex.net/get-music-content/20712233/ed9c6b78.a.8402914-1/400x400"
+      },
+      {
+        title: "\u041D\u0430 \u043C\u043D\u0435 \u0434\u0435\u0442\u043A\u0430",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000176",
+        durationSec: 193,
+        album: "Karmageddon",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-08-15",
+        cover: "https://avatars.yandex.net/get-music-content/20712233/ed9c6b78.a.8402914-1/400x400"
+      },
+      {
+        title: "\u0418\u0441\u043F\u043E\u0432\u0435\u0434\u044C",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000178",
+        durationSec: 196,
+        album: "Karmageddon",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-08-15",
+        cover: "https://avatars.yandex.net/get-music-content/20712233/ed9c6b78.a.8402914-1/400x400",
+        lyrics: "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/lyrics/600000001000178.lrc?v=1796089011"
+      },
+      {
+        title: "\u0418\u0437 \u0431\u043E\u043B\u043E\u0442\u0430 \u0438 \u0442\u0440\u044F\u0441\u0438\u043D",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000181",
+        durationSec: 161,
+        album: "SAY NO MO",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-12-27",
+        albumType: "single",
+        cover: "https://avatars.yandex.net/get-music-content/19999910/92f56d04.a.9532211-5/400x400"
+      },
+      {
+        title: "\u041A\u0430\u0440\u0443\u0441\u0435\u043B\u044C",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000182",
+        durationSec: 115,
+        album: "SAY NO MO",
+        albumArtists: ["kizaru"],
+        year: 2019,
+        date: "2019-12-27",
+        albumType: "single",
+        cover: "https://avatars.yandex.net/get-music-content/19999910/92f56d04.a.9532211-5/400x400"
+      },
+      {
+        title: "\u0422\u044F\u0436\u0435\u043B\u044B\u0439 \u043C\u0435\u0442\u0430\u043B\u043B",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000183",
+        durationSec: 294,
+        album: "\u042F\u0434",
+        albumArtists: ["kizaru"],
+        year: 2017,
+        date: "2017-11-03",
+        cover: "https://avatars.yandex.net/get-music-content/20608190/13e3f1e5.a.13275209-1/400x400"
+      },
+      {
+        title: "\u0414\u0435\u043B\u0430\u044E \u0432\u0441\u0435 \u0447\u0442\u043E \u0445\u043E\u0447\u0443",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000184",
+        durationSec: 217,
+        album: "\u042F\u0434",
+        albumArtists: ["kizaru"],
+        year: 2017,
+        date: "2017-11-03",
+        cover: "https://avatars.yandex.net/get-music-content/20608190/13e3f1e5.a.13275209-1/400x400"
+      },
+      {
+        title: "\u0421\u0443\u043F\u0440\u0438\u043C \u0431\u043E\u043A\u0441 \u043B\u043E\u0433\u043E",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000185",
+        durationSec: 106,
+        album: "\u042F\u0434",
+        albumArtists: ["kizaru"],
+        year: 2017,
+        date: "2017-11-03",
+        cover: "https://avatars.yandex.net/get-music-content/20608190/13e3f1e5.a.13275209-1/400x400"
+      },
+      {
+        title: "\u0427\u0442\u043E \u0442\u044B \u0437\u043D\u0430\u0435\u0448\u044C \u043E\u0431\u043E \u043C\u043D\u0435",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000186",
+        durationSec: 202,
+        album: "\u042F\u0434",
+        albumArtists: ["kizaru"],
+        year: 2017,
+        date: "2017-11-03",
+        cover: "https://avatars.yandex.net/get-music-content/20608190/13e3f1e5.a.13275209-1/400x400"
+      },
+      {
+        title: "\u042F\u0434",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000187",
+        durationSec: 211,
+        album: "\u042F\u0434",
+        albumArtists: ["kizaru"],
+        year: 2017,
+        date: "2017-11-03",
+        cover: "https://avatars.yandex.net/get-music-content/20608190/13e3f1e5.a.13275209-1/400x400"
+      },
+      {
+        title: "\u0411\u0435\u0441\u043A\u043E\u043D\u0435\u0447\u043D\u043E\u0441\u0442\u044C",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000188",
+        durationSec: 165,
+        album: "\u042F\u0434",
+        albumArtists: ["kizaru"],
+        year: 2017,
+        date: "2017-11-03",
+        cover: "https://avatars.yandex.net/get-music-content/20608190/13e3f1e5.a.13275209-1/400x400"
+      },
+      {
+        title: "\u041A\u0440\u0438\u043F \u0443\u043E\u043A",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000189",
+        durationSec: 213,
+        album: "\u042F\u0434",
+        albumArtists: ["kizaru"],
+        year: 2017,
+        date: "2017-11-03",
+        cover: "https://avatars.yandex.net/get-music-content/20608190/13e3f1e5.a.13275209-1/400x400"
+      },
+      {
+        title: "\u041F\u0440\u0438\u0433\u043E\u0432\u043E\u0440",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000190",
+        durationSec: 240,
+        album: "\u042F\u0434",
+        albumArtists: ["kizaru"],
+        year: 2017,
+        date: "2017-11-03",
+        cover: "https://avatars.yandex.net/get-music-content/20608190/13e3f1e5.a.13275209-1/400x400"
+      },
+      {
+        title: "\u041D\u0430 \u043C\u043E\u0435\u043C \u0430\u043A\u043A\u0430\u0443\u043D\u0442\u0435",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000191",
+        durationSec: 105,
+        album: "\u042F\u0434",
+        albumArtists: ["kizaru"],
+        year: 2017,
+        date: "2017-11-03",
+        cover: "https://avatars.yandex.net/get-music-content/20608190/13e3f1e5.a.13275209-1/400x400"
+      },
+      {
+        title: "Fishcale",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000198",
+        durationSec: 166,
+        album: "\u041D\u0430\u0437\u0430\u0434 \u0432 \u0431\u0443\u0434\u0443\u0449\u0435\u0435",
+        albumArtists: ["kizaru"],
+        year: 2018,
+        date: "2018-09-20",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/0f977f42.a.5759268-6/400x400"
+      },
+      {
+        title: "\u041D\u0435\u0432\u0435\u0440\u043E\u044F\u0442\u043D\u043E",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000199",
+        durationSec: 183,
+        album: "\u041D\u0430\u0437\u0430\u0434 \u0432 \u0431\u0443\u0434\u0443\u0449\u0435\u0435",
+        albumArtists: ["kizaru"],
+        year: 2018,
+        date: "2018-09-20",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/0f977f42.a.5759268-6/400x400"
+      },
+      {
+        title: "\u041F\u0430\u043A\u0443\u0435\u043C",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000200",
+        durationSec: 218,
+        album: "\u041D\u0430\u0437\u0430\u0434 \u0432 \u0431\u0443\u0434\u0443\u0449\u0435\u0435",
+        albumArtists: ["kizaru"],
+        year: 2018,
+        date: "2018-09-20",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/0f977f42.a.5759268-6/400x400"
+      },
+      {
+        title: "\u0422\u043E\u043B\u044C\u043A\u043E \u0432\u0437\u0433\u043B\u044F\u043D\u0438",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000201",
+        durationSec: 235,
+        album: "\u041D\u0430\u0437\u0430\u0434 \u0432 \u0431\u0443\u0434\u0443\u0449\u0435\u0435",
+        albumArtists: ["kizaru"],
+        year: 2018,
+        date: "2018-09-20",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/0f977f42.a.5759268-6/400x400"
+      },
+      {
+        title: "\u041E\u0441\u0442\u0430\u0442\u044C\u0441\u044F \u043D\u0430\u0441\u0442\u043E\u044F\u0449\u0438\u043C",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000202",
+        durationSec: 201,
+        album: "\u041D\u0430\u0437\u0430\u0434 \u0432 \u0431\u0443\u0434\u0443\u0449\u0435\u0435",
+        albumArtists: ["kizaru"],
+        year: 2018,
+        date: "2018-09-20",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/0f977f42.a.5759268-6/400x400"
+      },
+      {
+        title: "\u0420\u0435\u0431\u0435\u043D\u043E\u043A 90-\u0445",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000203",
+        durationSec: 177,
+        album: "\u041D\u0430\u0437\u0430\u0434 \u0432 \u0431\u0443\u0434\u0443\u0449\u0435\u0435",
+        albumArtists: ["kizaru"],
+        year: 2018,
+        date: "2018-09-20",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/0f977f42.a.5759268-6/400x400"
+      },
+      {
+        title: "\u0414\u043E\u043B\u0433\u0438\u0439 \u043F\u0443\u0442\u044C",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000204",
+        durationSec: 205,
+        album: "\u041D\u0430\u0437\u0430\u0434 \u0432 \u0431\u0443\u0434\u0443\u0449\u0435\u0435",
+        albumArtists: ["kizaru"],
+        year: 2018,
+        date: "2018-09-20",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/0f977f42.a.5759268-6/400x400"
+      },
+      {
+        title: "\u0411\u0443\u0434\u0442\u043E \u043F\u0440\u0438\u0437\u0440\u0430\u043A",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000205",
+        durationSec: 145,
+        album: "Mas Fuerte",
+        albumArtists: ["kizaru"],
+        year: 2016,
+        date: "2016-10-12",
+        cover: "https://avatars.yandex.net/get-music-content/16154377/04a6b4fe.a.13274854-8/400x400",
+        lyrics: "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/lyrics/600000001000205.lrc?v=1795956738"
+      },
+      {
+        title: "\u0427\u0430\u0441 \u043F\u0438\u043A",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000206",
+        durationSec: 216,
+        album: "Mas Fuerte",
+        albumArtists: ["kizaru"],
+        year: 2016,
+        date: "2016-10-12",
+        cover: "https://avatars.yandex.net/get-music-content/16154377/04a6b4fe.a.13274854-8/400x400"
+      },
+      {
+        title: "\u041A\u0430\u043A \u0434\u0435\u043B\u0430",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000207",
+        durationSec: 168,
+        album: "Mas Fuerte",
+        albumArtists: ["kizaru"],
+        year: 2016,
+        date: "2016-10-12",
+        cover: "https://avatars.yandex.net/get-music-content/16154377/04a6b4fe.a.13274854-8/400x400"
+      },
+      {
+        title: "\u041E\u0442\u043A\u0440\u043E\u0432\u0435\u043D\u0438\u044F",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000209",
+        durationSec: 173,
+        album: "Mas Fuerte",
+        albumArtists: ["kizaru"],
+        year: 2016,
+        date: "2016-10-12",
+        cover: "https://avatars.yandex.net/get-music-content/16154377/04a6b4fe.a.13274854-8/400x400"
+      },
+      {
+        title: "\u041C\u0430\u0440\u0438\u0445\u0443\u0430\u043D\u0430",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000210",
+        durationSec: 165,
+        album: "Mas Fuerte",
+        albumArtists: ["kizaru"],
+        year: 2016,
+        date: "2016-10-12",
+        cover: "https://avatars.yandex.net/get-music-content/16154377/04a6b4fe.a.13274854-8/400x400"
+      },
+      {
+        title: "\u0427\u0442\u043E \u0437\u0430 \u0431\u0438\u0437\u043D\u0435\u0441 \u0441\u0443\u043A\u0430",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000211",
+        durationSec: 205,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+      },
+      {
+        title: "Block Baby",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000212",
+        durationSec: 209,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400",
+        lyrics: "https://raw.githubusercontent.com/fcensor-data/FkCensorData/refs/heads/main/lyrics/600000001000212.lrc?v=1796089011"
+      },
+      {
+        title: "G Shit",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000213",
+        durationSec: 201,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+      },
+      {
+        title: "Plug",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000214",
+        durationSec: 206,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+      },
+      {
+        title: "Bad Blood",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000215",
+        durationSec: 191,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+      },
+      {
+        title: "Ice Cream",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000216",
+        durationSec: 178,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+      },
+      {
+        title: "Trapazoid",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000217",
+        durationSec: 174,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+      },
+      {
+        title: "Wassup homie",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000218",
+        durationSec: 231,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+      },
+      {
+        title: "Honey's Kettle",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000219",
+        durationSec: 168,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+      },
+      {
+        title: "Narcos",
+        artists: ["kizaru"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_15/refs/heads/main/tracks/600000001000220",
+        durationSec: 170,
+        album: "BORN TO TRAP",
+        albumArtists: ["kizaru"],
+        year: 2020,
+        date: "2020-11-13",
+        cover: "https://avatars.yandex.net/get-music-content/15682289/f6a0ef22.a.12760903-8/400x400"
+      },
+      {
+        title: "\u0428\u043A\u043E\u043B\u0430 \u043D\u0435 \u043D\u0443\u0436\u043D\u0430!",
+        artists: ["\u041F\u043E\u0448\u043B\u0430\u044F \u041C\u043E\u043B\u043B\u0438"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_11/refs/heads/main/tracks/136404135",
+        durationSec: 94,
+        album: "\u0428\u043A\u043E\u043B\u0430 \u043D\u0435 \u043D\u0443\u0436\u043D\u0430!",
+        albumArtists: ["\u041F\u043E\u0448\u043B\u0430\u044F \u041C\u043E\u043B\u043B\u0438"],
+        year: 2018,
+        date: "2018-06-01",
+        albumType: "single",
+        cover: "https://avatars.yandex.net/get-music-content/14715139/090d8527.a.35528531-1/400x400"
+      },
+      {
+        title: "\u0421\u043F\u0430\u0442\u044C \u0441 \u0442\u043E\u0431\u043E\u0439",
+        artists: ["\u041F\u043E\u0448\u043B\u0430\u044F \u041C\u043E\u043B\u043B\u0438"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_11/refs/heads/main/tracks/145054524",
+        durationSec: 123,
+        album: "\u0421\u043F\u0430\u0442\u044C \u0441 \u0442\u043E\u0431\u043E\u0439",
+        albumArtists: ["\u041F\u043E\u0448\u043B\u0430\u044F \u041C\u043E\u043B\u043B\u0438"],
+        year: 2018,
+        date: "2018-03-01",
+        albumType: "single",
+        cover: "https://avatars.yandex.net/get-music-content/20189877/a3bceff5.a.39139290-8/400x400"
+      },
+      {
+        title: "\u0417\u0430\u043F\u0430\u0445 \u0441\u0438\u0440\u0435\u043D\u0438",
+        artists: ["\u041F\u043E\u0448\u043B\u0430\u044F \u041C\u043E\u043B\u043B\u0438"],
+        url: "https://raw.githubusercontent.com/fcensor-data/FkCensorData_11/refs/heads/main/tracks/152396542",
+        durationSec: 153,
+        album: "\u0417\u0430\u043F\u0430\u0445 \u0441\u0438\u0440\u0435\u043D\u0438",
+        albumArtists: ["\u041F\u043E\u0448\u043B\u0430\u044F \u041C\u043E\u043B\u043B\u0438"],
+        year: 2017,
+        date: "2017-02-13",
+        albumType: "single",
+        cover: "https://avatars.yandex.net/get-music-content/20622967/eb5e5df2.a.42528203-4/400x400"
+      }
+    ]
+  };
 
   // src/core/settings.js
   var DEFAULT_SETTINGS = Object.freeze({
@@ -873,7 +1524,7 @@
   var MAX_CACHED = 2500;
   var MISS_TTL_MS = 10 * 60 * 1e3;
   var PROVIDER_TIMEOUT_MS = 4e3;
-  var LRC_RED_CLIENT = "FckCensorVK/0.5.5 (https://github.com/fcensor-data/FkCensorData)";
+  var LRC_RED_CLIENT = "FckCensorVK/0.5.6 (https://github.com/fcensor-data/FkCensorData)";
   var lyricsMisses = /* @__PURE__ */ new Map();
   var isLyricsAddress = (url) => {
     try {
@@ -1605,6 +2256,35 @@
     }
   }
   var EXTRA_PATH = "list/extra.json";
+  var BUNDLED_EXTRA_SIG = JSON.stringify([
+    Object.keys(extra_default?.tracks || {}).length,
+    Array.isArray(extra_default?.byName) ? extra_default.byName.length : 0,
+    ...Array.isArray(extra_default?.byName) ? extra_default.byName.map((x) => `${x.title}|${x.year || 0}|${x.date || ""}`) : []
+  ]);
+  async function applyExtraJson(remoteJson, metaPatch = {}) {
+    const extVersion = chrome.runtime.getManifest().version;
+    const merged = mergeExtraLists(remoteJson, extra_default);
+    const { entries } = compileList(merged, { extVersion });
+    const { candidates: extraCandidates } = compileExtraNames(merged, { extVersion });
+    const { entries: extraNames } = buildNameEntries(extraCandidates, {});
+    await chrome.storage.local.set({
+      extra_entries: [...entries],
+      extra_names: extraNames,
+      extra_remote: remoteJson || null,
+      extra_meta: { ...metaPatch, bundledSig: BUNDLED_EXTRA_SIG, extVersion, count: entries.size + extraNames.length }
+    });
+  }
+  async function ensureBundledExtras() {
+    try {
+      const { extra_meta: old = {}, extra_remote: remoteJson = null } = await chrome.storage.local.get(["extra_meta", "extra_remote"]);
+      const extVersion = chrome.runtime.getManifest().version;
+      if (old.bundledSig === BUNDLED_EXTRA_SIG && old.extVersion === extVersion) return;
+      await applyExtraJson(remoteJson, { etag: old.etag || "", checkedAt: old.checkedAt || Date.now(), error: old.error || "" });
+      await publishRemote();
+      await rebuildNames();
+    } catch {
+    }
+  }
   async function publishRemote() {
     const { remote_meta: meta, extra_entries: extra } = await chrome.storage.local.get(["remote_meta", "extra_entries"]);
     const extras = Array.isArray(extra) ? extra : [];
@@ -1617,31 +2297,37 @@
   }
   async function refreshExtras({ force = false } = {}) {
     try {
-      const { extra_meta: old = {} } = await chrome.storage.local.get("extra_meta");
+      const { extra_meta: old = {}, extra_remote: extraRemote = null } = await chrome.storage.local.get(["extra_meta", "extra_remote"]);
+      const extVersion = chrome.runtime.getManifest().version;
       const headers = force || !old.etag ? {} : { "If-None-Match": old.etag };
       const response = await fetch(await repoFileUrl(EXTRA_PATH), { headers, cache: "no-store", credentials: "omit", redirect: "follow" });
-      if (response.status === 304) return await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: "" } });
+      if (response.status === 304) {
+        if (old.bundledSig !== BUNDLED_EXTRA_SIG || old.extVersion !== extVersion) {
+          await applyExtraJson(extraRemote, { etag: old.etag || "", checkedAt: Date.now(), error: "" });
+        } else {
+          await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: "" } });
+        }
+        return;
+      }
       if (response.status === 404) {
-        await chrome.storage.local.set({ extra_entries: [], extra_names: [], extra_meta: { checkedAt: Date.now(), count: 0, error: "" } });
+        await applyExtraJson(null, { etag: "", checkedAt: Date.now(), error: "" });
       } else {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         if (Number(response.headers.get("content-length")) > MAX_BYTES2) throw new Error("\u0424\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
         const text = await response.text();
         if (text.length > MAX_BYTES2) throw new Error("\u0424\u0430\u0439\u043B \u0437\u0430\u043C\u0435\u043D \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
         const json = JSON.parse(text);
-        const extVersion = chrome.runtime.getManifest().version;
-        const { entries } = compileList(json, { extVersion });
-        const { candidates: extraCandidates } = compileExtraNames(json, { extVersion });
-        const { entries: extraNames } = buildNameEntries(extraCandidates, {});
-        await chrome.storage.local.set({
-          extra_entries: [...entries],
-          extra_names: extraNames,
-          extra_meta: { etag: response.headers.get("etag") || "", checkedAt: Date.now(), count: entries.size + extraNames.length, error: "" }
-        });
+        await applyExtraJson(json, { etag: response.headers.get("etag") || "", checkedAt: Date.now(), error: "" });
       }
     } catch (error) {
-      const { extra_meta: old = {} } = await chrome.storage.local.get("extra_meta");
-      await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: String(error && error.message || error) } });
+      const msg = String(error && error.message || error);
+      const { extra_meta: old = {}, extra_remote: extraRemote = null } = await chrome.storage.local.get(["extra_meta", "extra_remote"]);
+      const extVersion = chrome.runtime.getManifest().version;
+      if (old.bundledSig !== BUNDLED_EXTRA_SIG || old.extVersion !== extVersion) {
+        await applyExtraJson(extraRemote, { etag: old.etag || "", checkedAt: Date.now(), error: msg });
+      } else {
+        await chrome.storage.local.set({ extra_meta: { ...old, checkedAt: Date.now(), error: msg } });
+      }
     } finally {
       await publishRemote();
       await rebuildNames();
@@ -1710,6 +2396,7 @@
     if (!alarm) scheduleUpdateCheck();
   });
   syncActionIcon();
+  ensureBundledExtras();
   chrome.runtime.onStartup.addListener(() => {
     syncActionIcon();
   });

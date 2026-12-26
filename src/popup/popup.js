@@ -2,6 +2,7 @@ import { cleanToken, isListReady, normalizeSettings } from '../core/settings.js'
 import { popupViewState } from '../core/popup-state.js'
 import { safeUrl } from '../core/list.js'
 import { formatReport } from '../core/report.js'
+import { getReportFolder } from '../core/updatestore.js'
 
 const $ = id => document.getElementById(id)
 
@@ -204,8 +205,7 @@ async function init() {
         }
     })
 
-    $('copyReport').addEventListener('click', async () => {
-        const status = $('reportStatus')
+    const buildReport = async () => {
         let reply = null
         try {
             reply = await chrome.tabs.sendMessage(await activeTabId(), { type: 'fck:report' })
@@ -221,18 +221,94 @@ async function init() {
             list: remote_meta,
             yandex: yandex_meta,
         })
+        const pad = n => String(n).padStart(2, '0')
+        const now = new Date()
+        const filename = `fckcensor-vk-report-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.txt`
+        return { reply, text, filename }
+    }
+
+    const triggerBlobDownload = (text, filename) => {
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = filename
+        a.hidden = true
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    }
+
+    const fallbackTextarea = (status, text, reply) => {
         const box = $('reportText')
         box.hidden = false
         box.value = text
         box.focus()
         box.select()
-        if (!reply?.ok) return say(status, 'Вкладка ВК не ответила. Откройте vk.ru, обновите страницу и нажмите кнопку на ней. Отчёт ниже без данных страницы.', 'err')
-        try {
-            await navigator.clipboard.writeText(text)
-            say(status, 'Скопировано. Вставьте текст в чат.', 'ok')
-        } catch {
-            say(status, 'Текст выделен ниже: нажмите Ctrl+C и вставьте в чат.', 'ok')
+        if (!reply?.ok) return say(status, 'Вкладка ВК не ответила. Не удалось скачать файл — отчёт показан ниже без данных страницы.', 'err')
+        say(status, 'Не удалось скачать файл — текст выделен ниже, нажмите Ctrl+C.', 'ok')
+    }
+
+    const showReportFolder = async () => {
+        const btn = $('saveReportAs')
+        if (!btn) return
+        const { report_folder_name: storedName } = await chrome.storage.local.get('report_folder_name')
+        let name = typeof storedName === 'string' ? storedName : ''
+        if (!name) {
+            const folder = await getReportFolder().catch(() => null)
+            if (folder?.name) {
+                name = folder.name
+                chrome.storage.local.set({ report_folder_name: name }).catch(() => {})
+            }
         }
+        btn.classList.toggle('active', Boolean(name))
+        btn.title = name
+            ? `Папка для отчётов: «${name}» (нажмите, чтобы сменить или сбросить)`
+            : 'Выбрать папку для сохранения отчётов'
+    }
+
+    $('copyReport').addEventListener('click', async () => {
+        const status = $('reportStatus')
+        const { reply, text, filename } = await buildReport()
+        const box = $('reportText')
+        const folder = await getReportFolder().catch(() => null)
+        if (folder) {
+            try {
+                const perm = await folder.queryPermission?.({ mode: 'readwrite' }).catch(() => 'denied')
+                if (perm === 'granted') {
+                    const fh = await folder.getFileHandle(filename, { create: true })
+                    const w = await fh.createWritable()
+                    await w.write(text)
+                    await w.close()
+                    box.hidden = true
+                    if (!reply?.ok) return say(status, `Вкладка ВК не ответила. Отчёт сохранён в «${folder.name}» без данных страницы: ${filename}`, 'err')
+                    return say(status, `Отчёт сохранён в «${folder.name}»: ${filename}`, 'ok')
+                }
+            } catch {
+                /* fall through to browser download with hint */
+            }
+            try {
+                triggerBlobDownload(text, filename)
+                box.hidden = true
+                return say(status, `Нет доступа к папке «${folder.name}» — скачано в «Загрузки». Нажмите иконку папки, чтобы выбрать её заново.`, 'warn')
+            } catch {
+                return fallbackTextarea(status, text, reply)
+            }
+        }
+        try {
+            triggerBlobDownload(text, filename)
+            box.hidden = true
+            if (!reply?.ok) return say(status, `Вкладка ВК не ответила. Отчёт скачан без данных страницы: ${filename}`, 'err')
+            say(status, `Отчёт скачан: ${filename}`, 'ok')
+        } catch {
+            fallbackTextarea(status, text, reply)
+        }
+    })
+
+    $('saveReportAs')?.addEventListener('click', async () => {
+        await chrome.tabs.create({ url: chrome.runtime.getURL('update.html?mode=report-folder') })
+        window.close()
     })
 
 
@@ -242,6 +318,7 @@ async function init() {
             settings = normalizeSettings(changes.settings.newValue)
         }
         if (changes.selfupdate_meta) showSelfUpdate()
+        if (changes.report_folder_name) showReportFolder()
         if (changes.settings || changes.remote_meta) showListStatus()
         else if (changes.yandex_meta) showNames()
     })
@@ -297,7 +374,7 @@ async function init() {
         say(status, token ? `Токен принят (${token.length} символов). Нажмите «Обновить список и названия».` : 'Токен удалён.', 'ok')
     })
 
-    await Promise.all([showSelfUpdate(), showListStatus(), refreshTabStatus()])
+    await Promise.all([showSelfUpdate(), showListStatus(), refreshTabStatus(), showReportFolder()])
     $('selfCheck').addEventListener('click', async () => {
         $('selfCheck').disabled = true
         say($('selfStatus'), 'Проверяю…')

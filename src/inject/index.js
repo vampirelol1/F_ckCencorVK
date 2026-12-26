@@ -4,6 +4,7 @@
 import { DEFAULT_INDEX, currentTrackFromTuple } from '../core/audio-item.js'
 import { extractProxyCoverUrls, isProxyCoverUrl } from '../core/covers.js'
 import { createEngine } from '../core/engine.js'
+import { SAVED_LS_KEY, normalizeSavedStore, reconcileSavedStores } from '../core/library.js'
 import { createNameIndex } from '../core/names.js'
 import { EVT_TO_EXT, EVT_TO_PAGE, emit, listen } from '../core/protocol.js'
 import { installCspCoverFix, installPlayerCoverFix } from './cover-fix.js'
@@ -22,7 +23,16 @@ const state = {
     insert: false, // add tracks the list knows but VK does not show to artist lists
     mark: true, // a sign after the title of replaced tracks
     synth: new Map(), // the added tracks by key
+    saved: { v: 1, updatedAt: 0, tracks: [] }, // saved deleted tracks for «Моя музыка»
     lyrics: null, // which track a lyrics request is about, and the lines of the list for it
+}
+
+function hydrateSaved(raw) {
+    state.saved = reconcileSavedStores(raw, state.saved).data
+    const owner = state.saved.userId || window.vk?.id || -1999999999
+    for (const rec of state.saved.tracks) {
+        state.lyrics.note(`${owner}_${rec.id}`, rec.title, rec.artist, rec.duration, rec.id)
+    }
 }
 
 const probe = createProbe({ state })
@@ -56,6 +66,13 @@ function loadLyrics(query) {
 }
 
 state.lyrics = createLyrics({ state, load: loadLyrics })
+
+try {
+    const raw = window.localStorage.getItem(SAVED_LS_KEY)
+    if (raw) hydrateSaved(JSON.parse(raw))
+} catch {
+    /* localStorage may be blocked or invalid; content.js will push saved tracks on init */
+}
 
 // ---- report which tracks the page has seen (powers the "recent tracks" list in the editor) ----
 const pending = new Map()
@@ -264,6 +281,8 @@ const engine = createEngine(state, {
         probe.cover(url)
         if (isProxyCoverUrl(url)) coverLoader.load(url)
     },
+    getUserId: () => Number(window.vk?.id) || 0,
+    onSavedChange: data => emit(document, EVT_TO_EXT, { t: 'saved-update', data }),
 })
 
 installHooks({ state, engine, probe, covers: coverLoader })
@@ -304,8 +323,11 @@ listen(document, EVT_TO_PAGE, message => {
         state.jsonRe = regexFrom(cfg.jsonPattern)
         state.patches = new Map(Array.isArray(message.entries) ? message.entries : [])
         state.names = Array.isArray(message.names) && message.names.length ? createNameIndex(message.names) : null
-        if (state.verbose) console.log(`[FckCensor VK] init: ${state.patches.size} overrides, ${state.names ? state.names.size : 0} names, enabled=${state.enabled}`)
+        if (message.saved) hydrateSaved(message.saved)
+        if (state.verbose) console.log(`[FckCensor VK] init: ${state.patches.size} overrides, ${state.names ? state.names.size : 0} names, saved=${state.saved.tracks.length}, enabled=${state.enabled}`)
         patchServerRenderedRows()
+    } else if (message.t === 'saved-sync') {
+        hydrateSaved(message.saved)
     } else if (message.t === 'stats-request') {
         emit(document, EVT_TO_EXT, {
             t: 'stats',
