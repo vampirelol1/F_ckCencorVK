@@ -73,8 +73,8 @@ function describeHttp(attempts, hasToken) {
     if (status === 429) return 'HTTP 429: слишком много запросов. Подождите минуту и нажмите кнопку ещё раз, уже найденное сохранено.'
     if (status === 401 || status === 403) {
         const hint = hasToken
-            ? 'Токен отправлен, но Яндекс ответил отказом. Возможно, токен не от того приложения или истёк. Пришлите этот текст целиком — по нему видно, что именно отвечает сервер.'
-            : 'Яндекс не отдаёт названия без входа: вставьте OAuth-токен в «Продвинутых настройках» и нажмите «Сохранить» в этом блоке.'
+            ? 'Токен отправлен, но Яндекс ответил отказом. Возможно, токен не от того приложения или истёк.'
+            : 'Яндекс не отдаёт названия без входа: вставьте OAuth-токен в поле ниже и нажмите «Сохранить токен».'
         return `Яндекс отказал. ${hint} Попытки — ${trail}.`
     }
     return `Не вышло. Попытки — ${trail}.`
@@ -115,7 +115,7 @@ export async function resolveNames() {
         let preferred = typeof yandex_profile === 'string' ? yandex_profile : ''
         if (base === DEFAULT_API) await installHeaderRules()
 
-        await setMeta({ running: true, error: '', done: 0, todo: todo.length })
+        await setMeta({ running: true, error: '', authError: false, done: 0, todo: todo.length })
         for (let i = 0; i < todo.length; i += BATCH) {
             const ids = todo.slice(i, i + BATCH)
             const attempts = []
@@ -141,7 +141,12 @@ export async function resolveNames() {
                 attempts.push({ name: profile.name, status: response.status, detail: await refusalDetail(response) })
                 if (response.status !== 401 && response.status !== 403) break // only a refusal is worth another way of asking
             }
-            if (!response || !response.ok) throw new Error(describeHttp(attempts, !!yandexToken))
+            if (!response || !response.ok) {
+                const err = new Error(describeHttp(attempts, !!yandexToken))
+                const lastStatus = attempts[attempts.length - 1]?.status
+                if (lastStatus === 401 || lastStatus === 403) err.auth = true
+                throw err
+            }
             let json
             try {
                 json = await response.json()
@@ -177,11 +182,11 @@ export async function resolveNames() {
             if (i + BATCH < todo.length) await sleep(PAUSE_MS)
         }
         const result = await rebuildNames()
-        await setMeta({ running: false, error: '' })
+        await setMeta({ running: false, error: '', authError: false })
         return { ok: true, ...result }
     } catch (error) {
         const message = String((error && error.message) || error)
-        await setMeta({ running: false, error: message })
+        await setMeta({ running: false, error: message, authError: error?.auth === true })
         return { ok: false, error: message }
     } finally {
         running = false

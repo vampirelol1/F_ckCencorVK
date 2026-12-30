@@ -416,3 +416,74 @@ export function mergeExtraLists(remoteJson, bundledJson) {
     }
     return { ...bundled, ...remote, schema: 1, tracks, byName: mergedByName }
 }
+
+/**
+ * Merge two compiled Yandex-id candidate lists.
+ * Curated secondary audio (`Hazzz895/FckCensorData`) takes priority over primary (`fcensor-data`) on overlapping IDs
+ * because primary contains some censored uploads; primary lyrics/covers/album metadata and exclusive tracks are preserved.
+ * Missing secondary tracks are appended; differing durations (>6s) are kept in `altDurationSec`.
+ * @returns {{candidates: object[], added: number, enriched: number}}
+ */
+export function mergeYandexCandidates(primary, secondary) {
+    const byId = new Map()
+    for (const c of Array.isArray(primary) ? primary : []) {
+        if (!c || typeof c !== 'object' || typeof c.id !== 'string' || !c.id) continue
+        byId.set(c.id, { ...c })
+    }
+    let added = 0
+    let enriched = 0
+    const strFields = ['title', 'cover', 'album', 'albumType', 'date', 'ly']
+    const numFields = ['year', 'trackCount', 'durationSec']
+    const arrFields = ['artists', 'albumArtists']
+    for (const s of Array.isArray(secondary) ? secondary : []) {
+        if (!s || typeof s !== 'object' || typeof s.id !== 'string' || !s.id) continue
+        const cur = byId.get(s.id)
+        if (!cur) {
+            byId.set(s.id, { ...s })
+            added++
+            continue
+        }
+        let changed = false
+        if (!s.titleOnly && s.url) {
+            const prevDur = cur.durationSec || 0
+            if (cur.url !== s.url || cur.titleOnly) {
+                cur.url = s.url
+                delete cur.titleOnly
+                changed = true
+            }
+            if (s.durationSec > 0) {
+                if (prevDur > 0 && Math.abs(prevDur - s.durationSec) > 6 && !cur.altDurationSec) {
+                    cur.altDurationSec = prevDur
+                }
+                if (cur.durationSec !== s.durationSec) {
+                    cur.durationSec = s.durationSec
+                    changed = true
+                }
+            }
+        }
+        for (const k of strFields) {
+            if (!cur[k] && typeof s[k] === 'string' && s[k]) {
+                cur[k] = s[k]
+                changed = true
+            }
+        }
+        for (const k of numFields) {
+            if (!(cur[k] > 0) && s[k] > 0) {
+                cur[k] = s[k]
+                changed = true
+            }
+        }
+        for (const k of arrFields) {
+            if ((!Array.isArray(cur[k]) || !cur[k].length) && Array.isArray(s[k]) && s[k].length) {
+                cur[k] = [...s[k]]
+                changed = true
+            }
+        }
+        if (cur.durationSec > 0 && s.durationSec > 0 && Math.abs(cur.durationSec - s.durationSec) > 6 && !cur.altDurationSec) {
+            cur.altDurationSec = s.durationSec
+            changed = true
+        }
+        if (changed) enriched++
+    }
+    return { candidates: [...byId.values()], added, enriched }
+}

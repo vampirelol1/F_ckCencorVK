@@ -17,7 +17,9 @@ export const MAX_SAVED_TRACKS = 2000
 export const SYNTH_ID_MIN = 900_000_000
 export const SYNTH_ID_MAX = 999_999_999
 
-const MY_MUSIC_TITLE = /мои треки|моя музыка|аудиозаписи|my music|my tracks/i
+const MY_MUSIC_TITLE = /^(?:мои треки|моя музыка|мои аудиозаписи|аудиозаписи|треки|my music|my tracks|tracks)$/i
+const NON_MY_MUSIC_SECTION = /плейлист|playlist|обзор|радио|обновления|рекоменд|микс|новинки|чарт|подборк|поиск|артист|альбом/i
+const NON_MY_MUSIC_URL = /\/(?:playlist|album|artist|search|recoms|explore|updates)\b/i
 
 /** True when `id` lies inside the extension's reserved synthetic track ID range. */
 export function isSynthTrackId(id) {
@@ -241,7 +243,9 @@ export function insertIntoMyMusic(root, savedTracks, { userId = 0, params = {}, 
     // A. audio.get ({ response: { count, items: [...] } })
     if (Array.isArray(response.items)) {
         if (Number(params.offset) > 0) return 0
-        if (params.playlist_id && Number(params.playlist_id) !== -1) return 0
+        if (params.playlist_id !== undefined && params.playlist_id !== '' && Number(params.playlist_id) !== -1) return 0
+        if (params.album_id !== undefined && params.album_id !== '' && Number(params.album_id) !== -1) return 0
+        if (params.audio_ids) return 0
         const pOwner = Number(params.owner_id) || 0
         if (userId > 0 && pOwner > 0 && pOwner !== userId) return 0
         const owner = inferOwner(response, params, userId)
@@ -270,6 +274,7 @@ export function insertIntoMyMusic(root, savedTracks, { userId = 0, params = {}, 
     ]
     if (sections.length && Array.isArray(response.audios)) {
         if (params.start_from) return 0
+        if (typeof params.url === 'string' && NON_MY_MUSIC_URL.test(params.url)) return 0
         const pOwner = Number(params.owner_id) || 0
         if (userId > 0 && pOwner > 0 && pOwner !== userId) return 0
         const owner = inferOwner(response, params, userId)
@@ -278,18 +283,30 @@ export function insertIntoMyMusic(root, savedTracks, { userId = 0, params = {}, 
 
         const targetBlocks = []
         for (const sec of sections) {
+            if (typeof sec?.url === 'string' && NON_MY_MUSIC_URL.test(sec.url)) continue
             const blocks = Array.isArray(sec?.blocks) ? sec.blocks : []
             const secTitle = typeof sec?.title === 'string' ? sec.title : ''
+            if (secTitle && NON_MY_MUSIC_SECTION.test(secTitle)) continue
             let heading = ''
             for (const b of blocks) {
                 if (!b || typeof b !== 'object') continue
+                if (b.data_type === 'none' && b.layout?.name === 'separator') {
+                    heading = ''
+                    continue
+                }
                 const ownTitle = [b.title, b.layout?.title].find(t => typeof t === 'string' && t) || ''
                 if (!Array.isArray(b.audios_ids)) {
                     if (ownTitle) heading = ownTitle
                     continue
                 }
-                const label = ownTitle || heading || secTitle
+                if (b.data_type && b.data_type !== 'music_audios') {
+                    heading = ''
+                    continue
+                }
+                const blockLabel = (ownTitle || heading).trim()
                 heading = ''
+                if (blockLabel && !MY_MUSIC_TITLE.test(blockLabel)) continue
+                const label = blockLabel || secTitle
                 const ids = b.audios_ids
                 if (ids.length > 0) {
                     const ownedCount = ids.filter(s => typeof s === 'string' && s.startsWith(`${owner}_`)).length
@@ -345,10 +362,16 @@ export function insertIntoMyMusic(root, savedTracks, { userId = 0, params = {}, 
 
     // C. audio.getIdsBySource ({ response: { audios: [{ audio_id, track_code }] } })
     if (Array.isArray(response.audios) && userId > 0) {
-        const isUserSource =
-            String(params.entity_id || '').startsWith(`${userId}_`) ||
-            response.audios.some(a => typeof a?.audio_id === 'string' && a.audio_id.startsWith(`${userId}_`))
-        if (!isUserSource) return 0
+        const src = String(params.source || '').toLowerCase()
+        if (/^(?:artist|album|search|recoms|feed|wall|post|message|chat)$/i.test(src)) return 0
+        const eid = String(params.entity_id || '').trim()
+        if (!eid) return 0
+        const parts = eid.split('_')
+        const eidOwner = Number(parts[0])
+        const eidPl = parts.length >= 2 && parts[1] !== '' ? Number(parts[1]) : null
+        // Only the user's main library (`<userId>` or `<userId>_-1`), NEVER a specific playlist (`<userId>_<positiveId>`, e.g. Daily Mix)
+        const isMyLibrary = eidOwner === userId && (eidPl === null || eidPl === -1)
+        if (!isMyLibrary) return 0
         const present = new Set(
             response.audios
                 .map(a => (typeof a?.audio_id === 'string' ? Number(a.audio_id.split('_')[1]) : 0))

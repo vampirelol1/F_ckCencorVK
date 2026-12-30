@@ -3,6 +3,8 @@
 import { DEFAULT_INDEX } from './audio-item.js'
 import { safeUrl } from './list.js'
 
+export const SECONDARY_LIST_URL = 'https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/list_v2.json'
+
 export const DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
     lite: false, // lite mode: only audio replacement, no text/cover overrides

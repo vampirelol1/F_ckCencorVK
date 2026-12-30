@@ -5,11 +5,11 @@
 // (ETag / 304), and a failed refresh only records the error.
 
 import { isProxyCoverUrl } from '../core/covers.js'
-import { compileExtraNames, compileList, compileYandexList, isYandexList, mergeExtraLists, safeUrl } from '../core/list.js'
+import { compileExtraNames, compileList, compileYandexList, isYandexList, mergeExtraLists, mergeYandexCandidates, safeUrl } from '../core/list.js'
 import bundledExtra from '../../list/extra.json'
 import { buildNameEntries } from '../core/names.js'
 import { rebuildNames, resolveNames } from './names.js'
-import { DEFAULT_SETTINGS, isListReady, normalizeSettings } from '../core/settings.js'
+import { DEFAULT_SETTINGS, SECONDARY_LIST_URL, isListReady, normalizeSettings } from '../core/settings.js'
 import { loadLyrics, searchLyrics } from './lyrics.js'
 import { UPDATE_ALARM, applyStaged, checkForUpdate, reloadSoon, repoFileUrl } from './selfupdate.js'
 
@@ -39,7 +39,7 @@ async function getMeta() {
 }
 
 const clearList = async () => {
-    await chrome.storage.local.set({ native_entries: [], remote_meta: {}, yandex_candidates: [], yandex_meta: {} })
+    await chrome.storage.local.set({ native_entries: [], remote_meta: {}, yandex_candidates: [], primary_candidates: [], secondary_candidates: [], secondary_meta: {}, yandex_meta: {} })
     await publishRemote()
     await rebuildNames()
 }
@@ -151,9 +151,45 @@ export async function refreshList(options = {}) {
     return result
 }
 
+async function fetchSecondaryYandexList({ force = false } = {}) {
+    const { secondary_meta: old = {}, secondary_candidates: oldRaw } = await chrome.storage.local.get(['secondary_meta', 'secondary_candidates'])
+    const oldCandidates = Array.isArray(oldRaw) ? oldRaw : []
+    const headers = {}
+    if (!force && old.url === SECONDARY_LIST_URL && old.etag) headers['If-None-Match'] = old.etag
+    try {
+        const response = await fetch(SECONDARY_LIST_URL, { headers, cache: 'no-store', credentials: 'omit', redirect: 'follow' })
+        if (response.status === 304) {
+            await chrome.storage.local.set({ secondary_meta: { ...old, url: SECONDARY_LIST_URL, checkedAt: Date.now(), error: '' } })
+            return { candidates: oldCandidates, changed: false }
+        }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        if (Number(response.headers.get('content-length')) > MAX_BYTES) throw new Error('Второй список слишком большой')
+        const text = await response.text()
+        if (text.length > MAX_BYTES) throw new Error('Второй список слишком большой')
+        let json
+        try {
+            json = JSON.parse(text)
+        } catch {
+            throw new Error('Ответ второго списка не является JSON')
+        }
+        if (!isYandexList(json)) throw new Error('Второй список не в формате FckCensor')
+        const { candidates } = compileYandexList(json)
+        await chrome.storage.local.set({
+            secondary_candidates: candidates,
+            secondary_meta: { url: SECONDARY_LIST_URL, etag: response.headers.get('etag') || '', fetchedAt: Date.now(), checkedAt: Date.now(), count: candidates.length, error: '' },
+        })
+        return { candidates, changed: true }
+    } catch (error) {
+        const msg = String((error && error.message) || error)
+        await chrome.storage.local.set({ secondary_meta: { ...old, url: SECONDARY_LIST_URL, checkedAt: Date.now(), error: msg } })
+        return { candidates: oldCandidates, changed: false }
+    }
+}
+
 async function refreshMain({ force = false } = {}) {
     const settings = await getSettings()
     const meta = await getMeta()
+    const useSecondary = settings.listUrl === DEFAULT_SETTINGS.listUrl && Boolean(SECONDARY_LIST_URL)
 
     if (!settings.listUrl) {
         if (meta.url) await clearList()
@@ -170,6 +206,22 @@ async function refreshMain({ force = false } = {}) {
     try {
         const response = await fetch(settings.listUrl, { headers, cache: 'no-store', credentials: 'omit', redirect: 'follow' })
         if (response.status === 304) {
+            if (useSecondary && meta.kind === 'yandex') {
+                const sec = await fetchSecondaryYandexList({ force })
+                if (sec.changed || (!meta.secondaryMerged && sec.candidates.length)) {
+                    const { primary_candidates: storedPrimary, yandex_candidates: storedYandex } = await chrome.storage.local.get(['primary_candidates', 'yandex_candidates'])
+                    const primary = Array.isArray(storedPrimary) && storedPrimary.length ? storedPrimary : Array.isArray(storedYandex) ? storedYandex : []
+                    const merged = mergeYandexCandidates(primary, sec.candidates)
+                    await chrome.storage.local.set({
+                        primary_candidates: primary,
+                        yandex_candidates: merged.candidates,
+                    })
+                    await setMeta({ checkedAt: Date.now(), error: '', count: merged.candidates.length, secondaryCount: merged.added, secondaryMerged: true })
+                    const names = await rebuildNames()
+                    if (!force) autoResolveNames()
+                    return { ok: true, kind: 'yandex', count: merged.candidates.length, added: merged.added, ...names }
+                }
+            }
             await setMeta({ checkedAt: Date.now(), error: '' })
             return { ok: true, unchanged: true }
         }
@@ -187,14 +239,32 @@ async function refreshMain({ force = false } = {}) {
         const common = { url: settings.listUrl, etag: response.headers.get('etag') || '', fetchedAt: Date.now(), checkedAt: Date.now(), error: '' }
         if (isYandexList(json)) {
             // list of the original addon: keyed by Yandex ids, so it is matched by name (see core/names.js)
-            const { candidates, stats } = compileYandexList(json)
-            await chrome.storage.local.set({ remote_entries: [], native_entries: [], yandex_candidates: candidates, remote_meta: { ...common, kind: 'yandex', count: candidates.length, stats } })
+            const { candidates: primary, stats } = compileYandexList(json)
+            let finalCandidates = primary
+            let added = 0
+            let secondaryMerged = false
+            if (useSecondary) {
+                const sec = await fetchSecondaryYandexList({ force })
+                const merged = mergeYandexCandidates(primary, sec.candidates)
+                finalCandidates = merged.candidates
+                added = merged.added
+                secondaryMerged = sec.candidates.length > 0
+            }
+            const toSet = {
+                remote_entries: [],
+                native_entries: [],
+                primary_candidates: primary,
+                yandex_candidates: finalCandidates,
+                remote_meta: { ...common, kind: 'yandex', count: finalCandidates.length, stats, secondaryCount: added, secondaryMerged },
+            }
+            if (!useSecondary) toSet.secondary_candidates = []
+            await chrome.storage.local.set(toSet)
             const names = await rebuildNames()
             if (!force) autoResolveNames()
-            return { ok: true, kind: 'yandex', count: candidates.length, stats, ...names }
+            return { ok: true, kind: 'yandex', count: finalCandidates.length, stats, ...names }
         }
         const { entries, stats } = compileList(json, { extVersion: chrome.runtime.getManifest().version })
-        await chrome.storage.local.set({ remote_entries: [...entries], native_entries: [...entries], yandex_candidates: [], remote_names: [], remote_meta: { ...common, kind: 'native', count: entries.size, stats } })
+        await chrome.storage.local.set({ remote_entries: [...entries], native_entries: [...entries], primary_candidates: [], secondary_candidates: [], yandex_candidates: [], remote_names: [], remote_meta: { ...common, kind: 'native', count: entries.size, stats } })
         return { ok: true, count: entries.size, stats }
     } catch (error) {
         // keep whatever list we already have

@@ -337,8 +337,72 @@
     }
     return { ...bundled, ...remote, schema: 1, tracks, byName: mergedByName };
   }
+  function mergeYandexCandidates(primary, secondary) {
+    const byId = /* @__PURE__ */ new Map();
+    for (const c of Array.isArray(primary) ? primary : []) {
+      if (!c || typeof c !== "object" || typeof c.id !== "string" || !c.id) continue;
+      byId.set(c.id, { ...c });
+    }
+    let added = 0;
+    let enriched = 0;
+    const strFields = ["title", "cover", "album", "albumType", "date", "ly"];
+    const numFields = ["year", "trackCount", "durationSec"];
+    const arrFields = ["artists", "albumArtists"];
+    for (const s of Array.isArray(secondary) ? secondary : []) {
+      if (!s || typeof s !== "object" || typeof s.id !== "string" || !s.id) continue;
+      const cur = byId.get(s.id);
+      if (!cur) {
+        byId.set(s.id, { ...s });
+        added++;
+        continue;
+      }
+      let changed = false;
+      if (!s.titleOnly && s.url) {
+        const prevDur = cur.durationSec || 0;
+        if (cur.url !== s.url || cur.titleOnly) {
+          cur.url = s.url;
+          delete cur.titleOnly;
+          changed = true;
+        }
+        if (s.durationSec > 0) {
+          if (prevDur > 0 && Math.abs(prevDur - s.durationSec) > 6 && !cur.altDurationSec) {
+            cur.altDurationSec = prevDur;
+          }
+          if (cur.durationSec !== s.durationSec) {
+            cur.durationSec = s.durationSec;
+            changed = true;
+          }
+        }
+      }
+      for (const k of strFields) {
+        if (!cur[k] && typeof s[k] === "string" && s[k]) {
+          cur[k] = s[k];
+          changed = true;
+        }
+      }
+      for (const k of numFields) {
+        if (!(cur[k] > 0) && s[k] > 0) {
+          cur[k] = s[k];
+          changed = true;
+        }
+      }
+      for (const k of arrFields) {
+        if ((!Array.isArray(cur[k]) || !cur[k].length) && Array.isArray(s[k]) && s[k].length) {
+          cur[k] = [...s[k]];
+          changed = true;
+        }
+      }
+      if (cur.durationSec > 0 && s.durationSec > 0 && Math.abs(cur.durationSec - s.durationSec) > 6 && !cur.altDurationSec) {
+        cur.altDurationSec = s.durationSec;
+        changed = true;
+      }
+      if (changed) enriched++;
+    }
+    return { candidates: [...byId.values()], added, enriched };
+  }
 
   // src/core/names.js
+  var DURATION_TOLERANCE = 6;
   var BRACKET_CREDIT = /[(\[]\s*(?:feat\.?|ft\.?|featuring|prod\.?|при уч\.?|при участии|с уч\.?)[^)\]]*[)\]]/giu;
   var TAIL_CREDIT = /\s(?:feat|ft)\.?\s.*$/iu;
   var NON_WORD = /[^\p{L}\p{N}]+/gu;
@@ -413,9 +477,15 @@
       const came = { ...y > 0 ? { y } : {}, ...rd ? { rd } : {}, ...at ? { at } : {}, ...tc > 0 ? { tc } : {}, ...altAl ? { aal: altAl } : {} };
       const cNorm = normTitle(c.title);
       const nNorm = normTitle(n?.t);
+      const ds = [];
+      const addAltDur = (sec) => {
+        if (sec > 0 && d > 0 && Math.abs(sec - d) > DURATION_TOLERANCE && !ds.some((x) => Math.abs(x - sec) <= DURATION_TOLERANCE)) ds.push(sec);
+      };
+      if (!yandexMismatch && n?.d > 0) addAltDur(n.d);
+      if (c.altDurationSec > 0) addAltDur(c.altDurationSec);
       for (const t of titles) {
         const rn = !yandexMismatch && cNorm && t === nNorm && t !== cNorm ? { rn: 1 } : {};
-        entries.push({ t, a: artists, d, u: c.titleOnly ? "" : c.url, T, A, ...aa.length ? { aa } : {}, ...cv ? { cv } : {}, ...al ? { al } : {}, ...c.ly ? { ly: c.ly } : {}, ...came, ...rn });
+        entries.push({ t, a: artists, d, ...ds.length ? { ds } : {}, u: c.titleOnly ? "" : c.url, T, A, ...aa.length ? { aa } : {}, ...cv ? { cv } : {}, ...al ? { al } : {}, ...c.ly ? { ly: c.ly } : {}, ...came, ...rn });
       }
     }
     return { entries, unresolved };
@@ -1048,6 +1118,7 @@
   };
 
   // src/core/settings.js
+  var SECONDARY_LIST_URL = "https://raw.githubusercontent.com/Hazzz895/FckCensorData/refs/heads/main/list_v2.json";
   var DEFAULT_SETTINGS = Object.freeze({
     enabled: true,
     lite: false,
@@ -1187,7 +1258,7 @@
     const trail = attempts.map((a) => `${a.name}: HTTP ${a.status}${a.detail ? ` (${a.detail})` : ""}`).join("; ");
     if (status === 429) return "HTTP 429: \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u043C\u043D\u043E\u0433\u043E \u0437\u0430\u043F\u0440\u043E\u0441\u043E\u0432. \u041F\u043E\u0434\u043E\u0436\u0434\u0438\u0442\u0435 \u043C\u0438\u043D\u0443\u0442\u0443 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \u043A\u043D\u043E\u043F\u043A\u0443 \u0435\u0449\u0451 \u0440\u0430\u0437, \u0443\u0436\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043D\u043E\u0435 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E.";
     if (status === 401 || status === 403) {
-      const hint = hasToken ? "\u0422\u043E\u043A\u0435\u043D \u043E\u0442\u043F\u0440\u0430\u0432\u043B\u0435\u043D, \u043D\u043E \u042F\u043D\u0434\u0435\u043A\u0441 \u043E\u0442\u0432\u0435\u0442\u0438\u043B \u043E\u0442\u043A\u0430\u0437\u043E\u043C. \u0412\u043E\u0437\u043C\u043E\u0436\u043D\u043E, \u0442\u043E\u043A\u0435\u043D \u043D\u0435 \u043E\u0442 \u0442\u043E\u0433\u043E \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F \u0438\u043B\u0438 \u0438\u0441\u0442\u0451\u043A. \u041F\u0440\u0438\u0448\u043B\u0438\u0442\u0435 \u044D\u0442\u043E\u0442 \u0442\u0435\u043A\u0441\u0442 \u0446\u0435\u043B\u0438\u043A\u043E\u043C \u2014 \u043F\u043E \u043D\u0435\u043C\u0443 \u0432\u0438\u0434\u043D\u043E, \u0447\u0442\u043E \u0438\u043C\u0435\u043D\u043D\u043E \u043E\u0442\u0432\u0435\u0447\u0430\u0435\u0442 \u0441\u0435\u0440\u0432\u0435\u0440." : "\u042F\u043D\u0434\u0435\u043A\u0441 \u043D\u0435 \u043E\u0442\u0434\u0430\u0451\u0442 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F \u0431\u0435\u0437 \u0432\u0445\u043E\u0434\u0430: \u0432\u0441\u0442\u0430\u0432\u044C\u0442\u0435 OAuth-\u0442\u043E\u043A\u0435\u043D \u0432 \xAB\u041F\u0440\u043E\u0434\u0432\u0438\u043D\u0443\u0442\u044B\u0445 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430\u0445\xBB \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C\xBB \u0432 \u044D\u0442\u043E\u043C \u0431\u043B\u043E\u043A\u0435.";
+      const hint = hasToken ? "\u0422\u043E\u043A\u0435\u043D \u043E\u0442\u043F\u0440\u0430\u0432\u043B\u0435\u043D, \u043D\u043E \u042F\u043D\u0434\u0435\u043A\u0441 \u043E\u0442\u0432\u0435\u0442\u0438\u043B \u043E\u0442\u043A\u0430\u0437\u043E\u043C. \u0412\u043E\u0437\u043C\u043E\u0436\u043D\u043E, \u0442\u043E\u043A\u0435\u043D \u043D\u0435 \u043E\u0442 \u0442\u043E\u0433\u043E \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F \u0438\u043B\u0438 \u0438\u0441\u0442\u0451\u043A." : "\u042F\u043D\u0434\u0435\u043A\u0441 \u043D\u0435 \u043E\u0442\u0434\u0430\u0451\u0442 \u043D\u0430\u0437\u0432\u0430\u043D\u0438\u044F \u0431\u0435\u0437 \u0432\u0445\u043E\u0434\u0430: \u0432\u0441\u0442\u0430\u0432\u044C\u0442\u0435 OAuth-\u0442\u043E\u043A\u0435\u043D \u0432 \u043F\u043E\u043B\u0435 \u043D\u0438\u0436\u0435 \u0438 \u043D\u0430\u0436\u043C\u0438\u0442\u0435 \xAB\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C \u0442\u043E\u043A\u0435\u043D\xBB.";
       return `\u042F\u043D\u0434\u0435\u043A\u0441 \u043E\u0442\u043A\u0430\u0437\u0430\u043B. ${hint} \u041F\u043E\u043F\u044B\u0442\u043A\u0438 \u2014 ${trail}.`;
     }
     return `\u041D\u0435 \u0432\u044B\u0448\u043B\u043E. \u041F\u043E\u043F\u044B\u0442\u043A\u0438 \u2014 ${trail}.`;
@@ -1222,7 +1293,7 @@
       const { yandex_profile } = await chrome.storage.local.get("yandex_profile");
       let preferred = typeof yandex_profile === "string" ? yandex_profile : "";
       if (base === DEFAULT_API) await installHeaderRules();
-      await setMeta({ running: true, error: "", done: 0, todo: todo.length });
+      await setMeta({ running: true, error: "", authError: false, done: 0, todo: todo.length });
       for (let i = 0; i < todo.length; i += BATCH) {
         const ids = todo.slice(i, i + BATCH);
         const attempts = [];
@@ -1247,7 +1318,12 @@
           attempts.push({ name: profile.name, status: response.status, detail: await refusalDetail(response) });
           if (response.status !== 401 && response.status !== 403) break;
         }
-        if (!response || !response.ok) throw new Error(describeHttp(attempts, !!yandexToken));
+        if (!response || !response.ok) {
+          const err = new Error(describeHttp(attempts, !!yandexToken));
+          const lastStatus = attempts[attempts.length - 1]?.status;
+          if (lastStatus === 401 || lastStatus === 403) err.auth = true;
+          throw err;
+        }
         let json;
         try {
           json = await response.json();
@@ -1282,11 +1358,11 @@
         if (i + BATCH < todo.length) await sleep(PAUSE_MS);
       }
       const result = await rebuildNames();
-      await setMeta({ running: false, error: "" });
+      await setMeta({ running: false, error: "", authError: false });
       return { ok: true, ...result };
     } catch (error) {
       const message = String(error && error.message || error);
-      await setMeta({ running: false, error: message });
+      await setMeta({ running: false, error: message, authError: error?.auth === true });
       return { ok: false, error: message };
     } finally {
       running = false;
@@ -2242,7 +2318,7 @@
     return remote_meta || {};
   }
   var clearList = async () => {
-    await chrome.storage.local.set({ native_entries: [], remote_meta: {}, yandex_candidates: [], yandex_meta: {} });
+    await chrome.storage.local.set({ native_entries: [], remote_meta: {}, yandex_candidates: [], primary_candidates: [], secondary_candidates: [], secondary_meta: {}, yandex_meta: {} });
     await publishRemote();
     await rebuildNames();
   };
@@ -2338,9 +2414,44 @@
     await refreshExtras(options);
     return result;
   }
+  async function fetchSecondaryYandexList({ force = false } = {}) {
+    const { secondary_meta: old = {}, secondary_candidates: oldRaw } = await chrome.storage.local.get(["secondary_meta", "secondary_candidates"]);
+    const oldCandidates = Array.isArray(oldRaw) ? oldRaw : [];
+    const headers = {};
+    if (!force && old.url === SECONDARY_LIST_URL && old.etag) headers["If-None-Match"] = old.etag;
+    try {
+      const response = await fetch(SECONDARY_LIST_URL, { headers, cache: "no-store", credentials: "omit", redirect: "follow" });
+      if (response.status === 304) {
+        await chrome.storage.local.set({ secondary_meta: { ...old, url: SECONDARY_LIST_URL, checkedAt: Date.now(), error: "" } });
+        return { candidates: oldCandidates, changed: false };
+      }
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (Number(response.headers.get("content-length")) > MAX_BYTES2) throw new Error("\u0412\u0442\u043E\u0440\u043E\u0439 \u0441\u043F\u0438\u0441\u043E\u043A \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
+      const text = await response.text();
+      if (text.length > MAX_BYTES2) throw new Error("\u0412\u0442\u043E\u0440\u043E\u0439 \u0441\u043F\u0438\u0441\u043E\u043A \u0441\u043B\u0438\u0448\u043A\u043E\u043C \u0431\u043E\u043B\u044C\u0448\u043E\u0439");
+      let json;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw new Error("\u041E\u0442\u0432\u0435\u0442 \u0432\u0442\u043E\u0440\u043E\u0433\u043E \u0441\u043F\u0438\u0441\u043A\u0430 \u043D\u0435 \u044F\u0432\u043B\u044F\u0435\u0442\u0441\u044F JSON");
+      }
+      if (!isYandexList(json)) throw new Error("\u0412\u0442\u043E\u0440\u043E\u0439 \u0441\u043F\u0438\u0441\u043E\u043A \u043D\u0435 \u0432 \u0444\u043E\u0440\u043C\u0430\u0442\u0435 FckCensor");
+      const { candidates } = compileYandexList(json);
+      await chrome.storage.local.set({
+        secondary_candidates: candidates,
+        secondary_meta: { url: SECONDARY_LIST_URL, etag: response.headers.get("etag") || "", fetchedAt: Date.now(), checkedAt: Date.now(), count: candidates.length, error: "" }
+      });
+      return { candidates, changed: true };
+    } catch (error) {
+      const msg = String(error && error.message || error);
+      await chrome.storage.local.set({ secondary_meta: { ...old, url: SECONDARY_LIST_URL, checkedAt: Date.now(), error: msg } });
+      return { candidates: oldCandidates, changed: false };
+    }
+  }
   async function refreshMain({ force = false } = {}) {
     const settings = await getSettings();
     const meta = await getMeta2();
+    const useSecondary = settings.listUrl === DEFAULT_SETTINGS.listUrl && Boolean(SECONDARY_LIST_URL);
     if (!settings.listUrl) {
       if (meta.url) await clearList();
       return { ok: true, skipped: true };
@@ -2354,6 +2465,22 @@
     try {
       const response = await fetch(settings.listUrl, { headers, cache: "no-store", credentials: "omit", redirect: "follow" });
       if (response.status === 304) {
+        if (useSecondary && meta.kind === "yandex") {
+          const sec = await fetchSecondaryYandexList({ force });
+          if (sec.changed || !meta.secondaryMerged && sec.candidates.length) {
+            const { primary_candidates: storedPrimary, yandex_candidates: storedYandex } = await chrome.storage.local.get(["primary_candidates", "yandex_candidates"]);
+            const primary = Array.isArray(storedPrimary) && storedPrimary.length ? storedPrimary : Array.isArray(storedYandex) ? storedYandex : [];
+            const merged = mergeYandexCandidates(primary, sec.candidates);
+            await chrome.storage.local.set({
+              primary_candidates: primary,
+              yandex_candidates: merged.candidates
+            });
+            await setMeta3({ checkedAt: Date.now(), error: "", count: merged.candidates.length, secondaryCount: merged.added, secondaryMerged: true });
+            const names = await rebuildNames();
+            if (!force) autoResolveNames();
+            return { ok: true, kind: "yandex", count: merged.candidates.length, added: merged.added, ...names };
+          }
+        }
         await setMeta3({ checkedAt: Date.now(), error: "" });
         return { ok: true, unchanged: true };
       }
@@ -2369,14 +2496,32 @@
       }
       const common = { url: settings.listUrl, etag: response.headers.get("etag") || "", fetchedAt: Date.now(), checkedAt: Date.now(), error: "" };
       if (isYandexList(json)) {
-        const { candidates, stats: stats2 } = compileYandexList(json);
-        await chrome.storage.local.set({ remote_entries: [], native_entries: [], yandex_candidates: candidates, remote_meta: { ...common, kind: "yandex", count: candidates.length, stats: stats2 } });
+        const { candidates: primary, stats: stats2 } = compileYandexList(json);
+        let finalCandidates = primary;
+        let added = 0;
+        let secondaryMerged = false;
+        if (useSecondary) {
+          const sec = await fetchSecondaryYandexList({ force });
+          const merged = mergeYandexCandidates(primary, sec.candidates);
+          finalCandidates = merged.candidates;
+          added = merged.added;
+          secondaryMerged = sec.candidates.length > 0;
+        }
+        const toSet = {
+          remote_entries: [],
+          native_entries: [],
+          primary_candidates: primary,
+          yandex_candidates: finalCandidates,
+          remote_meta: { ...common, kind: "yandex", count: finalCandidates.length, stats: stats2, secondaryCount: added, secondaryMerged }
+        };
+        if (!useSecondary) toSet.secondary_candidates = [];
+        await chrome.storage.local.set(toSet);
         const names = await rebuildNames();
         if (!force) autoResolveNames();
-        return { ok: true, kind: "yandex", count: candidates.length, stats: stats2, ...names };
+        return { ok: true, kind: "yandex", count: finalCandidates.length, stats: stats2, ...names };
       }
       const { entries, stats } = compileList(json, { extVersion: chrome.runtime.getManifest().version });
-      await chrome.storage.local.set({ remote_entries: [...entries], native_entries: [...entries], yandex_candidates: [], remote_names: [], remote_meta: { ...common, kind: "native", count: entries.size, stats } });
+      await chrome.storage.local.set({ remote_entries: [...entries], native_entries: [...entries], primary_candidates: [], secondary_candidates: [], yandex_candidates: [], remote_names: [], remote_meta: { ...common, kind: "native", count: entries.size, stats } });
       return { ok: true, count: entries.size, stats };
     } catch (error) {
       const message = String(error && error.message || error);

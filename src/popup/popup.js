@@ -133,7 +133,8 @@ async function showNames() {
         const pct = meta.todo > 0 ? ` (${Math.min(100, Math.round(((meta.done ?? 0) / meta.todo) * 100))}%)` : ''
         return say(el, `Загружаю названия: ${meta.done ?? 0} из ${meta.todo ?? '?'}${pct}…`)
     }
-    $('tokenBox').hidden = !meta.error
+    const needsToken = Boolean(meta.error) && (meta.authError === true || /HTTP\s*(?:401|403)\b/.test(String(meta.error)))
+    $('tokenBox').hidden = !needsToken
     if (meta.error) say(el, `Названия: ${meta.error}`, 'err')
     else if (known === 0) say(el, 'Названия ещё не загружены: нажмите кнопку ниже, чтобы завершить настройку.')
     else if (!ready) say(el, `Названия загружены только у ${known} из ${total} треков. Нажмите кнопку ниже, чтобы загрузить остальные и запустить автозамену.`)
@@ -369,7 +370,7 @@ async function init() {
         if (raw && !token) return say(status, 'Это не похоже на OAuth-токен Яндекса: он состоит из букв, цифр, «_» и «-», без пробелов. Ничего не сохранено.', 'err')
         $('yandexToken').value = token // a pasted address or «OAuth …» is reduced to the token itself
         const { yandex_meta } = await chrome.storage.local.get('yandex_meta')
-        if (yandex_meta?.error) await chrome.storage.local.set({ yandex_meta: { ...yandex_meta, error: '' } }) // the old error no longer applies
+        if (yandex_meta?.error || yandex_meta?.authError) await chrome.storage.local.set({ yandex_meta: { ...yandex_meta, error: '', authError: false } }) // the old error no longer applies
         await save({ yandexToken: token })
         say(status, token ? `Токен принят (${token.length} символов). Нажмите «Обновить список и названия».` : 'Токен удалён.', 'ok')
     })

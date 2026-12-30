@@ -149,9 +149,15 @@ export function buildNameEntries(candidates, names) {
         const came = { ...(y > 0 ? { y } : {}), ...(rd ? { rd } : {}), ...(at ? { at } : {}), ...(tc > 0 ? { tc } : {}), ...(altAl ? { aal: altAl } : {}) }
         const cNorm = normTitle(c.title)
         const nNorm = normTitle(n?.t)
+        const ds = []
+        const addAltDur = sec => {
+            if (sec > 0 && d > 0 && Math.abs(sec - d) > DURATION_TOLERANCE && !ds.some(x => Math.abs(x - sec) <= DURATION_TOLERANCE)) ds.push(sec)
+        }
+        if (!yandexMismatch && n?.d > 0) addAltDur(n.d)
+        if (c.altDurationSec > 0) addAltDur(c.altDurationSec)
         for (const t of titles) {
             const rn = !yandexMismatch && cNorm && t === nNorm && t !== cNorm ? { rn: 1 } : {}
-            entries.push({ t, a: artists, d, u: c.titleOnly ? '' : c.url, T, A, ...(aa.length ? { aa } : {}), ...(cv ? { cv } : {}), ...(al ? { al } : {}), ...(c.ly ? { ly: c.ly } : {}), ...came, ...rn })
+            entries.push({ t, a: artists, d, ...(ds.length ? { ds } : {}), u: c.titleOnly ? '' : c.url, T, A, ...(aa.length ? { aa } : {}), ...(cv ? { cv } : {}), ...(al ? { al } : {}), ...(c.ly ? { ly: c.ly } : {}), ...came, ...rn })
         }
     }
     return { entries, unresolved }
@@ -254,10 +260,15 @@ export function createNameIndex(entries = []) {
     }
 
     /** Does the list's entry fit this VK track: a listed artist among the VK artists, and the lengths agree when both are known. */
+    const durationMatches = (e, d) => {
+        if (d <= 0 || e.d <= 0) return true
+        if (Math.abs(e.d - d) <= DURATION_TOLERANCE) return true
+        return Array.isArray(e.ds) && e.ds.some(alt => alt > 0 && Math.abs(alt - d) <= DURATION_TOLERANCE)
+    }
     const acceptor = (artist, duration) => {
         const d = duration > 0 && duration <= STUB_SECONDS ? 0 : duration
         const haystack = ` ${normArtist(artist)} `
-        return e => !(e.d > 0 && d > 0 && Math.abs(e.d - d) > DURATION_TOLERANCE) && e.a.some(a => haystack.includes(` ${a} `))
+        return e => durationMatches(e, d) && e.a.some(a => haystack.includes(` ${a} `))
     }
 
     function find(title, artist, duration) {
